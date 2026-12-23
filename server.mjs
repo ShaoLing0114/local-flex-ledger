@@ -10,6 +10,8 @@
  */
 
 import http from 'node:http';
+import https from 'node:https';
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -20,7 +22,7 @@ const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const APP_NAME = '本机灵活账本';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const SESSION_COOKIE = 'flexledger_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
@@ -185,6 +187,7 @@ class LedgerStore {
       username: normalizeUsername(username),
       createdAt: now,
       updatedAt: null,
+      revision: 0,
       authSalt: authSalt.toString('hex'),
       authHash: authHash.toString('base64'),
       vaultSalt: vaultSalt.toString('hex'),
@@ -357,6 +360,37 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function serverUrls(bindHost, port, protocol = 'http') {
+  const loopbackOnly = ['127.0.0.1', 'localhost', '::1'].includes(bindHost);
+  const addresses = [];
+  if (loopbackOnly) {
+    addresses.push('127.0.0.1');
+  } else if (bindHost === '0.0.0.0' || bindHost === '::') {
+    addresses.push('127.0.0.1');
+    const interfaces = os.networkInterfaces();
+    const lanCandidates = [];
+    for (const entries of Object.values(interfaces)) {
+      for (const info of entries ?? []) {
+        if (info && info.family === 'IPv4' && !info.internal) lanCandidates.push(info.address);
+      }
+    }
+    const privateLan = (ip) =>
+      /^10\./.test(ip) ||
+      /^192\.168\./.test(ip) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip);
+    const preferred = lanCandidates.filter(privateLan);
+    const usable = preferred.length ? preferred : lanCandidates.filter((ip) => !/^198\.(18|19)\./.test(ip) && !/^169\.254\./.test(ip));
+    for (const ip of usable) addresses.push(ip);
+  } else {
+    addresses.push(bindHost);
+  }
+  return [...new Set(addresses)].map((addr) => {
+    const host = addr.includes(':') ? `[${addr}]` : addr;
+    return `${protocol}://${host}:${port}`;
+  });
+}
+
 function sanitizeAiMessages(messages) {
   if (!Array.isArray(messages) || messages.length < 1 || messages.length > 24) {
     throw new HttpError(400, 'AI 请求消息格式不正确。', 'BAD_AI_MESSAGES');
@@ -503,6 +537,67 @@ function serveStatic(req, res, pathname) {
 export function createLedgerServer(options = {}) {
   const dataDir = path.resolve(options.dataDir ?? process.env.LEDGER_DATA_DIR ?? path.join(__dirname, 'data'));
   const store = new LedgerStore(dataDir);
+  const bindHost = options.host ?? process.env.HOST ?? '127.0.0.1';
+  const protocol = options.tls?.key && options.tls?.cert ? 'https' : 'http';
+  const syncClients = new Map(); // userId -> Set<{ res, token, heartbeat }>
+
+  function sendSyncEvent(client, event, payload) {
+    try {
+      client.res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    } catch {
+      /* client is going away; close handler cleans up */
+    }
+  }
+
+  function addSyncClient(userId, token, req, res) {
+    if (!syncClients.has(userId)) syncClients.set(userId, new Set());
+    const bucket = syncClients.get(userId);
+    const client = {
+      res,
+      token,
+      heartbeat: setInterval(() => {
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          /* ignore */
+        }
+      }, 25_000),
+    };
+    client.heartbeat.unref?.();
+    bucket.add(client);
+    req.on('close', () => {
+      clearInterval(client.heartbeat);
+      bucket.delete(client);
+      if (bucket.size === 0) syncClients.delete(userId);
+    });
+    return client;
+  }
+
+  function broadcastSync(userId, payload) {
+    const bucket = syncClients.get(userId);
+    if (!bucket) return;
+    for (const client of [...bucket]) sendSyncEvent(client, 'sync', payload);
+  }
+
+  function closeSyncClients(userId, predicate = () => true) {
+    const bucket = syncClients.get(userId);
+    if (!bucket) return;
+    for (const client of [...bucket]) {
+      if (!predicate(client)) continue;
+      clearInterval(client.heartbeat);
+      bucket.delete(client);
+      try {
+        client.res.end();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (bucket.size === 0) syncClients.delete(userId);
+  }
+
+  function revisionOf(user) {
+    return Number.isInteger(user?.revision) ? user.revision : 0;
+  }
 
   function sessionFromRequest(req) {
     const cookies = parseCookies(req.headers.cookie);
@@ -531,6 +626,36 @@ export function createLedgerServer(options = {}) {
 
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, { ok: true, name: APP_NAME, version: APP_VERSION });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/server-info') {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : Number(process.env.PORT || 8787);
+      const loopbackOnly = ['127.0.0.1', 'localhost', '::1'].includes(bindHost);
+      const urls = serverUrls(bindHost, port, protocol);
+      return sendJson(res, 200, {
+        name: APP_NAME,
+        version: APP_VERSION,
+        protocol,
+        host: bindHost,
+        port,
+        lan: !loopbackOnly,
+        urls,
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/events') {
+      const { token, user } = requireSession(req);
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      res.write('retry: 2500\n\n');
+      const client = addSyncClient(user.id, token, req, res);
+      sendSyncEvent(client, 'sync', { revision: revisionOf(user), updatedAt: user.updatedAt ?? null, clientId: null });
+      return;
     }
 
     if (req.method === 'GET' && pathname === '/api/auth/me') {
@@ -581,7 +706,12 @@ export function createLedgerServer(options = {}) {
 
     if (req.method === 'POST' && pathname === '/api/auth/logout') {
       const cookies = parseCookies(req.headers.cookie);
-      if (cookies[SESSION_COOKIE]) store.sessions.delete(cookies[SESSION_COOKIE]);
+      if (cookies[SESSION_COOKIE]) {
+        const token = cookies[SESSION_COOKIE];
+        const session = store.sessions.get(token);
+        if (session) closeSyncClients(session.userId, (client) => client.token === token);
+        store.sessions.delete(token);
+      }
       return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie() });
     }
 
@@ -604,6 +734,7 @@ export function createLedgerServer(options = {}) {
       store.saveUsers();
       store.writeVault(user.id, newKey, state);
       store.deleteSessionsForUser(user.id, token);
+      closeSyncClients(user.id, (client) => client.token !== token);
       session.key = newKey;
       session.expiresAt = Date.now() + SESSION_TTL_MS;
       return sendJson(res, 200, { ok: true, user: publicUser(user) });
@@ -615,6 +746,7 @@ export function createLedgerServer(options = {}) {
       if (!store.verifyPassword(user, String(body.password ?? ''))) {
         throw new HttpError(400, '密码不正确，未删除账号。', 'BAD_PASSWORD');
       }
+      closeSyncClients(user.id);
       store.deleteUser(user);
       return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie() });
     }
@@ -622,7 +754,12 @@ export function createLedgerServer(options = {}) {
     if (req.method === 'GET' && pathname === '/api/state') {
       const { session, user } = requireSession(req);
       const state = store.readVault(user.id, session.key);
-      return sendJson(res, 200, { state, updatedAt: user.updatedAt ?? null });
+      return sendJson(res, 200, { state, revision: revisionOf(user), updatedAt: user.updatedAt ?? null });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/state/meta') {
+      const { user } = requireSession(req);
+      return sendJson(res, 200, { revision: revisionOf(user), updatedAt: user.updatedAt ?? null });
     }
 
     if (req.method === 'PUT' && pathname === '/api/state') {
@@ -636,10 +773,22 @@ export function createLedgerServer(options = {}) {
       if (Buffer.byteLength(serialized, 'utf8') > MAX_STATE_BYTES) {
         throw new HttpError(413, '账本数据过大（上限约 5 MB）。', 'STATE_TOO_LARGE');
       }
+      const currentRevision = revisionOf(user);
+      if (body.baseRevision !== undefined && Number(body.baseRevision) !== currentRevision) {
+        return sendJson(res, 409, {
+          error: '其他设备已更新账本，请先同步。',
+          code: 'SYNC_CONFLICT',
+          revision: currentRevision,
+          updatedAt: user.updatedAt ?? null,
+        });
+      }
       store.writeVault(user.id, session.key, JSON.parse(serialized));
       user.updatedAt = new Date().toISOString();
+      user.revision = currentRevision + 1;
       store.saveUsers();
-      return sendJson(res, 200, { ok: true, updatedAt: user.updatedAt });
+      const clientId = typeof body.clientId === 'string' ? body.clientId.slice(0, 80) : null;
+      broadcastSync(user.id, { revision: user.revision, updatedAt: user.updatedAt, clientId });
+      return sendJson(res, 200, { ok: true, revision: user.revision, updatedAt: user.updatedAt });
     }
 
     if (req.method === 'POST' && pathname === '/api/ai/summarize') {
@@ -652,7 +801,7 @@ export function createLedgerServer(options = {}) {
     throw new HttpError(404, '接口不存在。', 'NOT_FOUND');
   }
 
-  const server = http.createServer(async (req, res) => {
+  const requestHandler = async (req, res) => {
     applySecurityHeaders(res);
     let pathname = '/';
     try {
@@ -678,7 +827,10 @@ export function createLedgerServer(options = {}) {
         sendJson(res, 500, { error: '服务器内部错误。', code: 'INTERNAL_ERROR' });
       }
     }
-  });
+  };
+  const server = options.tls?.key && options.tls?.cert
+    ? https.createServer({ key: options.tls.key, cert: options.tls.cert }, requestHandler)
+    : http.createServer(requestHandler);
   server.requestTimeout = 90_000;
   server.headersTimeout = 15_000;
   server.store = store;
@@ -688,19 +840,37 @@ export function createLedgerServer(options = {}) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
-  const host = process.env.HOST || '127.0.0.1';
+  const lanFlag = process.argv.includes('--lan');
+  const host = process.env.HOST || (lanFlag ? '0.0.0.0' : '127.0.0.1');
   const port = Number(process.env.PORT || 8787);
   const dataDir = process.env.LEDGER_DATA_DIR || path.join(__dirname, 'data');
-  const server = createLedgerServer({ dataDir });
+  let tls;
+  if (process.env.TLS_KEY && process.env.TLS_CERT) {
+    tls = {
+      key: fs.readFileSync(path.resolve(process.env.TLS_KEY)),
+      cert: fs.readFileSync(path.resolve(process.env.TLS_CERT)),
+    };
+  }
+  const server = createLedgerServer({ dataDir, host, tls });
   server.listen(port, host, () => {
     const address = server.address();
     const actualPort = typeof address === 'object' && address ? address.port : port;
+    const protocol = tls ? 'https' : 'http';
+    const urls = serverUrls(host, actualPort, protocol);
     console.log(`\n  ${APP_NAME} v${APP_VERSION}`);
-    console.log(`  打开：http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${actualPort}`);
+    for (const [i, url] of urls.entries()) console.log(`  ${i === 0 ? '打开：' : '同步：'}${url}`);
     console.log(`  本机数据目录：${dataDir}`);
-    console.log('  只监听本机；按 Ctrl+C 停止。\n');
+    if (['127.0.0.1', 'localhost', '::1'].includes(host)) {
+      console.log('  仅本机可访问；多端同步请加 --lan 或配置 HTTPS 反向代理。');
+    } else if (!tls) {
+      console.log('  已开放给其他设备访问；HTTP 仅建议用于可信局域网，远程请用 HTTPS / Tailscale。');
+    }
+    console.log('  按 Ctrl+C 停止。\n');
   });
-  const shutdown = () => server.close(() => process.exit(0));
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 800);
+  };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

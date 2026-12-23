@@ -27,6 +27,10 @@ const P = {
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.8-8.8M15 8l3 3M18 5l3 3"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  sync: '<path d="M20 7h-6a4 4 0 0 0-4 4v1"/><path d="m17 4 3 3-3 3"/><path d="M4 17h6a4 4 0 0 0 4-4v-1"/><path d="m7 20-3-3 3-3"/>',
+  more: '<circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
+  devices: '<rect x="2" y="4" width="14" height="11" rx="2"/><path d="M7 20h5M9 15v5"/><rect x="16" y="8" width="6" height="12" rx="1.5"/>',
+  filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
 };
 
 export function icon(name, size = 18, className = '') {

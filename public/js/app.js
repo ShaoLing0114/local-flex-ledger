@@ -82,9 +82,29 @@ const NAV = [
   { id: 'settings', label: '设置', icon: 'settings' },
 ];
 
+function getClientId() {
+  try {
+    let value = sessionStorage.getItem('flexledger:clientId');
+    if (!value) {
+      value = globalThis.crypto?.randomUUID?.() ?? uid('client');
+      sessionStorage.setItem('flexledger:clientId', value);
+    }
+    return value;
+  } catch {
+    return uid('client');
+  }
+}
+
 const app = {
   user: null,
   state: null,
+  clientId: getClientId(),
+  revision: 0,
+  connection: 'connecting',
+  syncConflict: null,
+  pendingRemote: null,
+  eventSource: null,
+  serverInfo: null,
   month: currentMonth(),
   route: 'dashboard',
   authMode: 'login',
@@ -93,6 +113,7 @@ const app = {
   saveError: '',
   lastSavedAt: null,
   modal: null,
+  dashChart: 'trend',
   txFilters: { month: currentMonth(), search: '', attr: '', category: '', account: '', status: 'active' },
   ai: {
     config: { preset: 'deepseek', endpoint: AI_PRESETS.deepseek.endpoint, model: AI_PRESETS.deepseek.model, apiKey: '', rememberKey: false, anonymous: false },
@@ -131,6 +152,7 @@ async function api(path, { method = 'GET', body } = {}) {
     const error = new Error(data?.error || `请求失败（${response.status}）`);
     error.status = response.status;
     error.code = data?.code;
+    error.data = data;
     throw error;
   }
   return data;
@@ -157,14 +179,38 @@ let savePending = false;
 function updateSaveBadge() {
   const el = document.getElementById('saveBadge');
   if (!el) return;
-  if (app.saveStatus === 'saving') el.innerHTML = `<span class="save-dot pulsing"></span>保存中…`;
-  else if (app.saveStatus === 'error') el.innerHTML = `<span class="save-dot error"></span>未保存：${esc(app.saveError)}`;
-  else el.innerHTML = `<span class="save-dot"></span>已保存到本机`;
-  el.classList.toggle('error', app.saveStatus === 'error');
+  let cls = 'ok';
+  let label = '已同步';
+  if (app.syncConflict) {
+    cls = 'conflict';
+    label = '有冲突';
+  } else if (app.pendingRemote) {
+    cls = 'remote';
+    label = '有新更新';
+  } else if (app.saveStatus === 'saving') {
+    cls = 'saving';
+    label = '同步中';
+  } else if (app.saveStatus === 'error') {
+    cls = 'offline';
+    label = app.connection === 'offline' ? '离线' : '未保存';
+  } else if (app.connection === 'offline') {
+    cls = 'offline';
+    label = '离线';
+  } else if (app.connection === 'connecting') {
+    cls = 'saving';
+    label = '连接中';
+  }
+  el.className = `sync-pill ${cls}`;
+  el.innerHTML = `${icon('sync', 15)}<span>${label}</span>`;
+  el.title = '多端同步';
 }
 
 function markDirty() {
   if (!app.user || !app.state) return;
+  if (app.syncConflict) {
+    updateSaveBadge();
+    return;
+  }
   app.saveStatus = 'saving';
   savePending = true;
   updateSaveBadge();
@@ -176,28 +222,265 @@ function markDirty() {
 
 function flushSave() {
   if (!app.user || !app.state) return Promise.resolve();
+  if (app.syncConflict) return saveChain;
   if (!savePending && app.saveStatus === 'saved') return saveChain;
   clearTimeout(saveTimer);
   savePending = false;
   const snapshot = structuredClone(app.state);
   saveChain = saveChain.then(async () => {
+    if (app.syncConflict) return;
     try {
-      const response = await api('/api/state', { method: 'PUT', body: { state: snapshot } });
+      const response = await api('/api/state', {
+        method: 'PUT',
+        body: { state: snapshot, baseRevision: app.revision, clientId: app.clientId },
+      });
+      app.revision = response.revision;
+      if (app.user) app.user.revision = response.revision;
       app.lastSavedAt = response.updatedAt;
+      app.connection = 'online';
+      if (app.pendingRemote && app.pendingRemote.revision <= app.revision) app.pendingRemote = null;
       if (!savePending) {
         app.saveStatus = 'saved';
         app.saveError = '';
       }
       updateSaveBadge();
+      maybeApplyRemote();
     } catch (error) {
-      app.saveStatus = 'error';
-      app.saveError = error.message;
-      updateSaveBadge();
-      toast(`保存失败：${error.message}`, 'error');
+      if (error.code === 'SYNC_CONFLICT') {
+        app.syncConflict = { revision: error.data?.revision ?? null, updatedAt: error.data?.updatedAt ?? null };
+        app.saveStatus = 'conflict';
+        savePending = false;
+        updateSaveBadge();
+        openSyncConflict();
+      } else {
+        app.saveStatus = 'error';
+        app.saveError = error.message;
+        if (error.code === 'NETWORK') app.connection = 'offline';
+        updateSaveBadge();
+        toast(error.code === 'NETWORK' ? '离线：恢复连接后会继续同步' : `保存失败：${error.message}`, 'error');
+      }
       throw error;
     }
   }).catch(() => {});
   return saveChain;
+}
+
+/* -------------------------- multi-device sync -------------------- */
+
+function disconnectSync() {
+  if (app.eventSource) {
+    try {
+      app.eventSource.close();
+    } catch {
+      /* ignore */
+    }
+    app.eventSource = null;
+  }
+}
+
+function connectSync() {
+  disconnectSync();
+  if (!app.user) return;
+  app.connection = 'connecting';
+  updateSaveBadge();
+  try {
+    const es = new EventSource('/api/events');
+    app.eventSource = es;
+    es.addEventListener('open', () => {
+      if (app.eventSource !== es) return;
+      app.connection = 'online';
+      updateSaveBadge();
+    });
+    es.addEventListener('sync', (event) => {
+      if (app.eventSource !== es) return;
+      let meta;
+      try {
+        meta = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (!meta || meta.clientId === app.clientId) return;
+      handleRemoteUpdate(meta);
+    });
+    es.addEventListener('error', () => {
+      if (app.eventSource !== es) return;
+      app.connection = 'offline';
+      updateSaveBadge();
+    });
+  } catch {
+    app.connection = 'offline';
+    updateSaveBadge();
+  }
+}
+
+async function applyRemoteState(expectedRevision = null, { notify = false } = {}) {
+  if (!app.user) return false;
+  const data = await api('/api/state');
+  if (expectedRevision !== null && data.revision < expectedRevision) return false;
+  app.state = normalizeState(data.state);
+  app.revision = data.revision ?? 0;
+  app.user.revision = app.revision;
+  app.lastSavedAt = data.updatedAt ?? null;
+  app.pendingRemote = null;
+  app.syncConflict = null;
+  app.saveStatus = 'saved';
+  app.saveError = '';
+  app.connection = 'online';
+  savePending = false;
+  clearTimeout(saveTimer);
+  renderShell();
+  if (notify) toast('已载入最新版本', 'success');
+  return true;
+}
+
+async function handleRemoteUpdate(meta) {
+  if (!app.user || !meta) return;
+  if (Number.isFinite(meta.revision) && meta.revision <= app.revision) return;
+  if (meta.clientId && meta.clientId === app.clientId) return;
+  if (app.syncConflict) return;
+  if (app.saveStatus === 'saving' || savePending || app.modal || app.ai.loading) {
+    app.pendingRemote = { revision: meta.revision, updatedAt: meta.updatedAt ?? null };
+    updateSaveBadge();
+    return;
+  }
+  try {
+    const applied = await applyRemoteState(meta.revision, { notify: false });
+    if (applied) {
+      const el = document.getElementById('saveBadge');
+      el?.classList.add('flash');
+      setTimeout(() => el?.classList.remove('flash'), 850);
+    }
+  } catch (error) {
+    if (error.code === 'NETWORK') {
+      app.connection = 'offline';
+      updateSaveBadge();
+    }
+  }
+}
+
+function maybeApplyRemote() {
+  if (!app.pendingRemote || app.syncConflict || app.modal || app.ai.loading) return;
+  if (app.saveStatus === 'saving' || savePending || !app.user) return;
+  const meta = app.pendingRemote;
+  if (meta.revision > app.revision) handleRemoteUpdate(meta);
+}
+
+function openSyncConflict() {
+  if (!app.syncConflict) return;
+  if (app.modal?.formId === 'sync-conflict') return;
+  openModal({
+    title: '账本已在其他设备更新',
+    eyebrow: 'SYNC CONFLICT',
+    formId: 'sync-conflict',
+    hideFooter: true,
+    body: `
+      <div class="conflict-copy">
+        <span class="conflict-symbol">${icon('sync', 26)}</span>
+        <div><strong>本机有尚未保存的修改</strong><p>要保留本机修改并覆盖其他设备，还是载入最新版本？</p></div>
+      </div>
+      <div class="conflict-actions">
+        <button type="button" class="btn ghost" data-action="conflict-reload">载入最新版本</button>
+        <button type="button" class="btn primary" data-action="conflict-overwrite">用本机覆盖</button>
+      </div>`,
+  });
+}
+
+async function overwriteLocalConflict() {
+  if (!app.syncConflict) return;
+  const target = app.syncConflict.revision;
+  app.revision = Number.isInteger(target) ? target : app.revision;
+  app.syncConflict = null;
+  app.saveStatus = 'saving';
+  savePending = true;
+  updateSaveBadge();
+  await flushSave();
+  if (app.saveStatus === 'saved') {
+    toast('已用本机版本覆盖', 'success');
+    maybeApplyRemote();
+  }
+}
+
+async function loadRemoteConflict() {
+  try {
+    app.syncConflict = null;
+    savePending = false;
+    await applyRemoteState(null, { notify: true });
+  } catch (error) {
+    toast(errorMessage(error), 'error');
+  }
+}
+
+async function syncNow() {
+  try {
+    const meta = await api('/api/state/meta');
+    app.connection = 'online';
+    if (meta.revision > app.revision) {
+      await handleRemoteUpdate({ ...meta, clientId: null });
+      if (!app.modal) toast('已同步最新版本', 'success');
+    } else {
+      updateSaveBadge();
+      toast('已是最新版本', 'success');
+    }
+  } catch (error) {
+    if (error.code === 'NETWORK') {
+      app.connection = 'offline';
+      updateSaveBadge();
+    }
+    toast(errorMessage(error), 'error');
+  }
+}
+
+async function openSyncInfo() {
+  try {
+    app.serverInfo = await api('/api/server-info');
+  } catch {
+    /* use cached info if offline */
+  }
+  const info = app.serverInfo;
+  let current = location.origin;
+  if (info?.urls?.length) {
+    current = info.urls.find((url) => {
+      try {
+        const u = new URL(url);
+        return u.host === location.host;
+      } catch {
+        return false;
+      }
+    }) ?? info.urls[0];
+  }
+  const statusText = app.syncConflict ? '同步冲突' : app.saveStatus === 'saving' ? '同步中…' : app.connection === 'online' ? '实时同步已连接' : app.connection === 'offline' ? '离线，等待重连' : '正在连接…';
+  const urls = info?.urls?.length ? info.urls : [location.origin];
+  const lanEnabled = Boolean(info?.lan);
+  openModal({
+    title: '多端同步',
+    eyebrow: 'ONE ACCOUNT · ALL DEVICES',
+    body: `
+      <div class="sync-account">
+        <div class="avatar big">${esc((app.user?.username ?? '?').slice(0, 1).toUpperCase())}</div>
+        <div><strong>${esc(app.user?.username ?? '')}</strong><span><i class="live-dot ${app.connection === 'online' ? 'on' : ''}"></i>${esc(statusText)}</span></div>
+        <button class="btn ghost small" type="button" data-action="sync-now">${icon('sync', 15)} 立即同步</button>
+      </div>
+      <p class="sync-label">其他设备用同一账号登录这个地址</p>
+      <div class="sync-url-list">
+        ${urls.map((url) => `<div class="sync-url-row ${url === current ? 'current' : ''}"><code>${esc(url)}</code><button class="icon-btn" type="button" data-action="copy-text" data-text="${esc(url)}" title="复制地址">${icon('copy', 16)}</button></div>`).join('')}
+      </div>
+      ${lanEnabled
+        ? ''
+        : `<div class="inline-note">${icon('info', 15)}<span>当前仅本机访问。同一 Wi-Fi 下用 <code>node server.mjs --lan</code> 启动，或用 HTTPS / Tailscale 远程访问。</span></div>`}
+      <div class="sheet-actions"><button class="btn ghost" type="button" data-action="close-modal">完成</button></div>`,
+    formId: 'sync-info',
+    hideFooter: true,
+  });
+}
+
+function openMoreSheet() {
+  openModal({
+    title: '功能',
+    eyebrow: 'ALL PAGES',
+    formId: 'more-sheet',
+    hideFooter: true,
+    body: `<div class="more-grid">${NAV.map((n) => `<button type="button" class="more-item ${n.id === app.route ? 'active' : ''}" data-action="modal-nav" data-route="${n.id}">${icon(n.icon, 20)}<span>${esc(n.label)}</span></button>`).join('')}</div>`,
+  });
 }
 
 /* -------------------------- AI settings --------------------------- */
@@ -334,6 +617,7 @@ function closeModal(result = false) {
   if (modalEl.open) modalEl.close();
   modalEl.innerHTML = '';
   if (m && typeof m.resolve === 'function') m.resolve(result);
+  setTimeout(maybeApplyRemote, 120);
 }
 
 function showModalError(message) {
@@ -406,7 +690,7 @@ function statusBadge(status) {
 }
 
 function pageHeader(title, subtitle, actions = '') {
-  return `<div class="page-head"><div><p class="eyebrow">LOCAL LEDGER</p><h2>${esc(title)}</h2><p class="page-sub">${subtitle}</p></div>${actions ? `<div class="page-actions">${actions}</div>` : ''}</div>`;
+  return `<div class="page-head"><h2>${esc(title)}</h2>${actions ? `<div class="page-actions">${actions}</div>` : ''}</div>`;
 }
 
 function emptyState(title, text, action = '') {
@@ -490,6 +774,7 @@ function renderShell() {
   const nav = NAV.find((n) => n.id === app.route) ?? NAV[0];
   document.title = `${nav.label} · 本机灵活账本`;
   const initial = esc((app.user?.username ?? '?').slice(0, 1).toUpperCase());
+  const mobileRoutes = ['dashboard', 'transactions', 'budget'];
   root.innerHTML = `
     <div class="app-shell">
       <aside class="sidebar">
@@ -498,30 +783,46 @@ function renderShell() {
           <div><strong>本机灵活账本</strong><span>LOCAL FLEX LEDGER</span></div>
         </a>
         <nav class="nav" aria-label="主导航">
-          ${NAV.map((n) => `<a href="#/${n.id}" class="nav-item ${n.id === app.route ? 'active' : ''}" ${n.id === app.route ? 'aria-current="page"' : ''}>${icon(n.icon, 18)}<span>${esc(n.label)}</span>${n.id === 'ai' ? '<span class="nav-new">可选</span>' : ''}</a>`).join('')}
+          ${NAV.map((n) => `<a href="#/${n.id}" class="nav-item ${n.id === app.route ? 'active' : ''}" ${n.id === app.route ? 'aria-current="page"' : ''}>${icon(n.icon, 18)}<span>${esc(n.label.replace('账户与储蓄', '账户').replace('课时收入', '课时').replace('比赛代管', '代管').replace('月度对账', '对账').replace('AI 总结', 'AI 总结'))}</span></a>`).join('')}
         </nav>
         <div class="sidebar-bottom">
-          <div class="privacy-chip">${icon('shield', 18)}<div><strong>只存本机</strong><span>加密保险库 · 无云同步</span></div></div>
           <div class="sidebar-user">
             <div class="avatar">${initial}</div>
-            <div class="sidebar-user-name"><strong>${esc(app.user?.username ?? '')}</strong><span>本机账号</span></div>
+            <div class="sidebar-user-name"><strong>${esc(app.user?.username ?? '')}</strong><span>${icon('lock', 11)} 本机加密</span></div>
             <button class="icon-btn light" type="button" data-action="logout" title="退出登录" aria-label="退出登录">${icon('logout', 17)}</button>
           </div>
         </div>
       </aside>
       <main class="main-col">
         <header class="topbar">
-          <div class="topbar-context"><span class="dot"></span><span>本地工作台</span><span class="crumb-sep">/</span><strong>${esc(nav.label)}</strong></div>
+          <div class="topbar-context"><strong>${esc(nav.label)}</strong></div>
+          <div class="topbar-mobile-brand">
+            <span class="brand-seal">${icon('layers', 17)}</span>
+            <strong>${esc(nav.label)}</strong>
+          </div>
           <div class="topbar-right">
             <label class="month-picker" title="切换当前月份">
-              <span>${icon('budget', 15)} 当前月份</span>
+              <span>${icon('budget', 15)}</span>
               <input type="month" id="monthPicker" value="${esc(app.month)}" aria-label="当前月份">
             </label>
-            <span id="saveBadge" class="save-badge"></span>
+            <button type="button" id="saveBadge" class="sync-pill ok" data-action="sync-info" aria-label="多端同步"></button>
+            <button class="icon-btn top-logout" type="button" data-action="logout" title="退出登录" aria-label="退出登录">${icon('logout', 16)}</button>
           </div>
         </header>
+        ${app.syncConflict
+          ? `<button type="button" class="sync-banner danger" data-action="sync-info">${icon('sync', 16)}<span>其他设备有新版本</span><b>处理</b></button>`
+          : app.pendingRemote
+            ? `<button type="button" class="sync-banner" data-action="sync-info">${icon('sync', 16)}<span>有新的同步更新</span><b>查看</b></button>`
+            : ''}
         <div id="view" class="view"></div>
       </main>
+      <nav class="mobile-bar" aria-label="手机导航">
+        <a href="#/dashboard" class="${app.route === 'dashboard' ? 'active' : ''}">${icon('dashboard', 20)}<span>总览</span></a>
+        <a href="#/transactions" class="${app.route === 'transactions' ? 'active' : ''}">${icon('ledger', 20)}<span>流水</span></a>
+        <button type="button" class="mobile-fab" data-action="tx-new" aria-label="记一笔">${icon('plus', 25)}</button>
+        <a href="#/budget" class="${app.route === 'budget' ? 'active' : ''}">${icon('budget', 20)}<span>预算</span></a>
+        <button type="button" class="${mobileRoutes.includes(app.route) ? '' : 'active'}" data-action="mobile-more">${icon('more', 21)}<span>更多</span></button>
+      </nav>
     </div>`;
   renderView();
   updateSaveBadge();
@@ -568,7 +869,7 @@ function hasAnyLedgerData() {
   );
 }
 
-function renderDashboard() {
+function renderDashboardLegacy() {
   const state = app.state;
   const month = app.month;
   const ms = monthSummary(state, month);
@@ -689,6 +990,135 @@ function renderDashboard() {
     <p class="dashboard-foot">${icon('lock', 14)} 所有计算都在本机完成；除非你在「AI 总结」里主动点击调用，否则没有任何财务数据离开这台电脑。</p>`;
 }
 
+/* --------------------------- dashboard v2 ------------------------- */
+
+function renderDashboard() {
+  const state = app.state;
+  const month = app.month;
+  const ms = monthSummary(state, month);
+  const acct = accountBalances(state);
+  const custody = custodySummary(state);
+  const budget = budgetSummary(state, month);
+  const lessons = lessonsSummary(state);
+  const memos = memoSummary(state);
+  const rec = reconcileFor(state, month);
+  const available = overallAvailable(state, month);
+  const goal = state.preferences.savingsGoal;
+  const recent = recentTransactions(5);
+  const trend = trendData(state, month, 6);
+  const trendMax = Math.max(1, ...trend.map((t) => Math.max(t.income, t.expense)));
+  const show = (value) => (ms.hasEntries ? fmtMoney(value) : '暂无');
+  const heroValue = available !== null ? fmtMoney(available) : acct.complete ? fmtMoney(acct.totalBalance) : '待盘点';
+  const heroLabel = available !== null ? '可用资金' : '账面总余额';
+
+  const alerts = [];
+  if (!acct.complete) alerts.push({ href: '#/accounts', text: `${acct.unknownAccounts.length} 个账户待盘点`, tone: 'amber', icon: 'wallet' });
+  if (budget.hasBudget && budget.remaining < 0) alerts.push({ href: '#/budget', text: `预算超支 ${fmtMoney(-budget.remaining)}`, tone: 'red', icon: 'budget' });
+  if (custody.shortage > 0) alerts.push({ href: '#/competitions', text: `代管待补回 ${fmtMoney(custody.shortage)}`, tone: 'red', icon: 'users' });
+  if (lessons.outstanding !== null && lessons.outstanding > 0) alerts.push({ href: '#/lessons', text: `未收课时 ${fmtMoney(lessons.outstanding)}`, tone: 'gold', icon: 'book' });
+  if (memos.confirmedPending > 0) alerts.push({ href: '#/memos', text: `待落实 ${fmtMoney(memos.confirmedPending)}`, tone: 'amber', icon: 'bookmark' });
+  if (rec.obligations === null && hasAnyLedgerData()) alerts.push({ href: '#/reconcile', text: '待填近期义务', tone: 'slate', icon: 'check' });
+
+  const alertsHtml = alerts.length
+    ? `<div class="home-alerts">${alerts.slice(0, 6).map((a) => `<a class="alert-chip ${a.tone}" href="${a.href}">${icon(a.icon, 15)}<span>${esc(a.text)}</span>${icon('chevron', 13)}</a>`).join('')}</div>`
+    : '';
+
+  const trendHtml = `<div class="trend-chart" role="img" aria-label="近六个月收入与支出柱状图">
+      <div class="trend-bars">
+        ${trend.map((t) => `<div class="trend-col ${t.month === month ? 'current' : ''}">
+          <div class="trend-bar-area">
+            <span class="bar income" style="height:${t.income ? Math.max(4, (t.income / trendMax) * 100) : 0}%" title="${esc(monthLabel(t.month))} 收入 ${fmtMoney(t.income)}"></span>
+            <span class="bar expense" style="height:${t.expense ? Math.max(4, (t.expense / trendMax) * 100) : 0}%" title="${esc(monthLabel(t.month))} 支出 ${fmtMoney(t.expense)}"></span>
+          </div>
+          <span class="trend-label">${Number(t.month.slice(5))}月</span>
+        </div>`).join('')}
+      </div>
+      <div class="trend-legend"><span><i class="legend-dot income"></i>收入</span><span><i class="legend-dot expense"></i>支出</span></div>
+    </div>`;
+
+  const colors = ['#1f8068', '#d5a145', '#d77b5f', '#4d86a8', '#8a70b3', '#7b9b66', '#bc7b9e', '#918565'];
+  const catRows = [...budget.byCat.entries()]
+    .map(([id, amount]) => ({ name: state.categories.find((c) => c.id === id)?.name ?? '未分类', amount }))
+    .filter((r) => r.amount > 0)
+    .sort((a, b) => b.amount - a.amount);
+  const expenseTotal = catRows.reduce((n, r) => n + r.amount, 0);
+  const topCats = catRows.slice(0, 6);
+  const otherAmount = catRows.slice(6).reduce((n, r) => n + r.amount, 0);
+  if (otherAmount > 0) topCats.push({ name: '其他', amount: otherAmount });
+  let cursor = 0;
+  const donutParts = [];
+  topCats.forEach((r, i) => {
+    const start = cursor;
+    cursor += expenseTotal > 0 ? (r.amount / expenseTotal) * 100 : 0;
+    donutParts.push(`${colors[i % colors.length]} ${start.toFixed(2)}% ${cursor.toFixed(2)}%`);
+  });
+  const categoriesHtml = expenseTotal > 0
+    ? `<div class="category-chart">
+        <div class="donut" style="background:conic-gradient(${donutParts.join(',')})"><div><strong>${fmtMoney(expenseTotal)}</strong><span>本月支出</span></div></div>
+        <div class="donut-legend">${topCats.map((r, i) => `<div><i style="background:${colors[i % colors.length]}"></i><span>${esc(r.name)}</span><small>${fmtPercent(r.amount, expenseTotal, 0)}</small><b>${fmtMoney(r.amount)}</b></div>`).join('')}</div>
+      </div>`
+    : `<div class="soft-empty">本月还没有支出记录。<button class="linklike" type="button" data-action="tx-new">记一笔 →</button></div>`;
+  const chartMode = app.dashChart === 'categories' ? 'categories' : 'trend';
+  const chartHtml = `<section class="card pad chart-card">
+      <div class="card-head"><h3>${chartMode === 'trend' ? '收支趋势' : '支出分类'}</h3><div class="seg-control"><button type="button" data-action="dash-chart" data-mode="trend" class="${chartMode === 'trend' ? 'active' : ''}">趋势</button><button type="button" data-action="dash-chart" data-mode="categories" class="${chartMode === 'categories' ? 'active' : ''}">分类</button></div></div>
+      ${chartMode === 'trend' ? trendHtml : categoriesHtml}
+    </section>`;
+
+  const budgetHtml = budget.hasBudget
+    ? `<div class="budget-mini">
+        <div class="budget-mini-head"><div><span>剩余</span><strong class="${budget.remaining < 0 ? 'neg' : 'pos'}">${fmtMoney(budget.remaining)}</strong></div><div class="mini-ring" style="--pct:${Math.min(100, Math.max(0, (budget.rate ?? 0) * 100)).toFixed(1)}"><span>${(Math.min(1, budget.rate ?? 0) * 100).toFixed(0)}%</span></div></div>
+        ${progressBar(budget.rate, budget.rate > 1 ? 'over' : '')}
+        <div class="budget-mini-meta"><span>已用 ${fmtMoney(budget.actual)}</span><span>预算 ${fmtMoney(budget.totalBudget)}</span></div>
+        <div class="budget-mini-list">${budget.rows.slice().sort((a, b) => b.actual - a.actual).slice(0, 3).map((r) => `<div><span>${esc(r.categoryName)}</span><b class="${r.remaining !== null && r.remaining < 0 ? 'neg' : ''}">${fmtMoney(r.actual)}</b></div>`).join('')}</div>
+        <a class="more-link" href="#/budget">管理预算 ${icon('chevron', 14)}</a>
+      </div>`
+    : `<div class="soft-empty">本月未设预算。<a class="linklike" href="#/budget">去设置 →</a></div>`;
+  const budgetCard = `<section class="card pad budget-card"><div class="card-head"><h3>预算</h3><a class="more-link" href="#/budget">全部 ${icon('chevron', 14)}</a></div>${budgetHtml}</section>`;
+
+  const recentHtml = recent.length
+    ? `<div class="recent-list">${recent.map((tx) => {
+        const attr = attributeOf(state, tx);
+        const cat = categoryOf(state, tx);
+        return `<button type="button" class="recent-row" data-action="tx-edit" data-id="${esc(tx.id)}">
+          <span class="tx-ico ${impactTone(attr?.impact)}">${icon(tx.flow === 'in' ? 'arrowDown' : 'arrowUp', 16)}</span>
+          <span class="recent-main"><strong>${esc(tx.desc || '未填写摘要')}</strong><small>${esc(cat?.name ?? '未分类')} · ${esc(fmtDate(tx.date).slice(5))}</small></span>
+          <span class="recent-amt ${tx.flow === 'in' ? 'pos' : 'neg'}">${tx.flow === 'in' ? '+' : '−'}${fmtMoney(tx.amount)}</span>
+        </button>`;
+      }).join('')}</div>`
+    : `<div class="soft-empty">还没有流水。<button class="linklike" type="button" data-action="tx-new">记下第一笔 →</button></div>`;
+
+  const savingsChip = goal && acct.savingsBalance !== null
+    ? `<span class="hero-chip">${icon('budget', 13)} 储蓄 ${fmtPercent(acct.savingsBalance, goal)}</span>`
+    : '';
+  const budgetChip = budget.hasBudget ? `<span class="hero-chip ${budget.remaining < 0 ? 'warn' : ''}">${icon('budget', 13)} 预算余量 ${fmtMoney(budget.remaining)}</span>` : '';
+
+  return `
+    <div class="home-top">
+      <section class="home-hero">
+        <div class="hero-glow"></div>
+        <div class="hero-topline"><span>${esc(monthLabel(month))}</span><span class="hero-type">${heroLabel}${available === null ? ' · 估算' : ''}</span></div>
+        <div class="home-balance">${heroValue}</div>
+        <div class="hero-chips">
+          <span class="hero-chip">${icon('wallet', 13)} 账面 ${acct.complete ? fmtMoney(acct.totalBalance) : '待盘点'}</span>
+          ${budgetChip}${savingsChip}
+        </div>
+        <div class="hero-actions"><button class="btn hero-primary" type="button" data-action="tx-new">${icon('plus', 17)} 记一笔</button><a class="btn hero-ghost" href="#/reconcile">${icon('check', 16)} 对账</a></div>
+      </section>
+      <section class="home-metrics">
+        <div class="metric"><span>收入</span><strong class="pos">${show(ms.personalIncome)}</strong><small>报销 ${show(ms.reimbursement)}</small></div>
+        <div class="metric"><span>支出</span><strong class="neg">${show(ms.expense)}</strong><small>${ms.hasEntries ? `${ms.count} 笔有效` : '本月暂无'}</small></div>
+        <div class="metric"><span>结余</span><strong>${show(ms.net)}</strong><small>收入 + 报销 − 支出</small></div>
+        <div class="metric"><span>代管</span><strong>${custody.required === null ? '待填' : fmtMoney(custody.required)}</strong><small>${custody.shortage > 0 ? `<span class="neg">缺口 ${fmtMoney(custody.shortage)}</span>` : '应有结存'}</small></div>
+      </section>
+    </div>
+    ${alertsHtml}
+    <div class="home-grid">${chartHtml}${budgetCard}</div>
+    <section class="card pad recent-card">
+      <div class="card-head"><h3>最近流水</h3><a class="more-link" href="#/transactions">全部 ${icon('chevron', 14)}</a></div>
+      ${recentHtml}
+    </section>`;
+}
+
 /* --------------------------- transactions ------------------------- */
 
 function filteredTransactions() {
@@ -764,7 +1194,7 @@ function renderTransactions() {
   const monthOptions = [...months].filter(isValidMonth).sort().reverse().map((m) => opt(m, monthLabel(m), m === f.month)).join('');
   const filtersActive = f.search || f.attr || f.category || f.account || f.status !== 'active' || f.month !== app.month;
   return `
-    ${pageHeader('流水账 · A6 日常实际流水', '只记真正发生的资金进出。黄色输入会实时自动保存到本机；加错可标“作废”，作废不计入任何汇总。', `<button class="btn primary" type="button" data-action="tx-new">${icon('plus', 16)} 记一笔</button>`)}
+    ${pageHeader('流水账', '', `<button class="btn primary" type="button" data-action="tx-new">${icon('plus', 16)} 记一笔</button>`)}
     <section class="card pad filters-card">
       <div class="filters-row">
         <label class="search-box">${icon('ledger', 17)}<input id="txSearch" type="search" placeholder="搜索摘要、对方、备注、凭证号…" value="${esc(f.search)}" autocomplete="off"></label>
@@ -825,7 +1255,7 @@ function renderBudget() {
     : '';
   const copyAction = prevCount > 0 ? `<button class="btn ghost" type="button" data-action="budget-copy-prev">${icon('copy', 16)} 复制上月预算（${prevCount} 项）</button>` : '';
   return `
-    ${pageHeader(`${monthLabel(month)} · 预算`, '给本月支出设一个清醒的计划；实际数只取流水账里资金属性为个人支出的记录。预算不是实际支出。', `${copyAction}<button class="btn primary" type="button" data-action="budget-new">${icon('plus', 16)} 添加预算科目</button>`)}
+    ${pageHeader('预算', '', `${copyAction}<button class="btn primary" type="button" data-action="budget-new">${icon('plus', 16)} 添加预算</button>`)}
     <section class="kpi-grid four">
       ${kpi('月度预算合计', bs.hasBudget ? fmtMoney(bs.totalBudget) : '未设预算', bs.hasBudget ? `${bs.rows.length} 个预算科目` : '先添加一个科目', 'tone-gold')}
       ${kpi('本月实际个人支出', fmtMoney(ms.expense), ms.hasEntries ? `来自 ${ms.count} 笔有效流水` : '本月暂无有效流水', 'tone-red')}
@@ -865,7 +1295,7 @@ function renderLessons() {
     ? `<span class="kpi-sub warn-text">${ls.pendingReceivedRows} 行到账金额未填，合计只含已填行；未收暂不能完整计算</span>`
     : `<span class="kpi-sub">按实际到账流水填写</span>`;
   return `
-    ${pageHeader('课时收入 · 应计与到账分开', '只做备查与核对。真正到账时才到「流水账」记「个人收入 / 副业、课时」；预计和应计不是现金。', `<button class="btn primary" type="button" data-action="lesson-new">${icon('plus', 16)} 添加收入记录</button>`)}
+    ${pageHeader('课时', '', `<button class="btn primary" type="button" data-action="lesson-new">${icon('plus', 16)} 添加课程</button>`)}
     <section class="kpi-grid five">
       ${kpi('已完成应计', fmtMoney(ls.accrued), '已经上完课、按约定应计的金额', 'tone-gold')}
       ${kpi('后续预计', fmtMoney(ls.expected), '还没上完，不是应收', '')}
@@ -967,7 +1397,7 @@ function renderCompetitions() {
       </section>`
     : '';
   return `
-    ${pageHeader('比赛代管 · 代收、退款、清算与补回', '朋友的份额不是你的收入。实际支付、退款、最终分摊核实后填入；先定净成本，再定各自份额，最后才知道应退多少。', `<button class="btn primary" type="button" data-action="comp-new">${icon('plus', 16)} 新建比赛 / 活动</button>`)}
+    ${pageHeader('比赛代管', '', `<button class="btn primary" type="button" data-action="comp-new">${icon('plus', 16)} 新建活动</button>`)}
     ${aggregate}
     ${events.length ? eventsHtml : `<section class="card pad">${emptyState('还没有代管活动', '如果朋友把比赛报名费等份额转给你代交，或你替多人先垫付，就在这类专项里单独记。它会帮你算清“有多少钱其实属于朋友”。', `<button class="btn primary small" type="button" data-action="comp-new">${icon('plus', 16)} 新建第一个代管活动</button>`)}${'</section>'}`}
     <div class="two-notes">
@@ -998,7 +1428,7 @@ function renderMemos() {
       </table></div>`
     : emptyState('备查还是空的', '待批报销、预计收入、待付款义务先放这里做备忘。它们不会计入总览的实际收支或可用资金；真的到账或付款时，再去记流水。', `<button class="btn primary small" type="button" data-action="memo-new">${icon('plus', 16)} 添加备查事项</button>`);
   return `
-    ${pageHeader('备查 · 还没变成现金的收支', '这里只做备忘，不自动进入实际收入、支出或可用资金。已经获批并确认的金额也会明确标出，但到账前仍不算现金。', `<button class="btn primary" type="button" data-action="memo-new">${icon('plus', 16)} 添加备查事项</button>`)}
+    ${pageHeader('备查', '', `<button class="btn primary" type="button" data-action="memo-new">${icon('plus', 16)} 添加事项</button>`)}
     <section class="kpi-grid three">
       ${kpi('已确认、尚未到账或支付合计', fmtMoney(ms.confirmedPending), '只统计已填“已批准/已确认”金额的尚待落实部分', 'tone-gold')}
       ${kpi('备查事项', `${ms.rows.length} 项`, ms.unknownCount ? `其中 ${ms.unknownCount} 项尚未确认` : '状态可自行维护', '')}
@@ -1041,7 +1471,7 @@ function renderAccounts() {
     ? `<div class="inline-alert amber">${icon('info', 17)}<div><strong>还有 ${acct.unknownAccounts.length} 个账户没有填期初余额</strong><span>${acct.unknownAccounts.map((a) => esc(a.name)).join('、')}。在盘点清楚前，总余额和可用资金会显示“待盘点”，不会拿 0 充数。</span></div></div>`
     : '';
   return `
-    ${pageHeader('账户与储蓄 · 先盘点，再谈目标', '账户余额 = 已确认的期初余额 + 流水账实际流入 − 实际流出。目标储蓄不是现有余额，没执行的定期不要先当成已锁定。', `<button class="btn ghost" type="button" data-action="savings-goal-edit">${icon('budget', 16)} 设置储蓄目标</button><button class="btn primary" type="button" data-action="account-new">${icon('plus', 16)} 新增账户</button>`)}
+    ${pageHeader('账户与储蓄', '', `<button class="btn ghost" type="button" data-action="savings-goal-edit">${icon('budget', 16)} 储蓄目标</button><button class="btn primary" type="button" data-action="account-new">${icon('plus', 16)} 新增账户</button>`)}
     <section class="kpi-grid five">
       ${kpi('账面总余额', acct.complete ? fmtMoney(acct.totalBalance) : '待盘点', acct.complete ? '含锁定资产' : `${acct.unknownAccounts.length} 个账户未填期初`, 'tone-dark')}
       ${kpi('可用账户余额', acct.complete ? fmtMoney(acct.usableBalance) : '待盘点', '流动性标为“可用”的账户', 'tone-green')}
@@ -1091,7 +1521,7 @@ function renderReconcile() {
   const doneCount = CHECKLIST.filter((i) => ['已做', '不适用'].includes(rec.checklist?.[i.id] ?? '未做')).length;
   const actualRow = (label, value, cls = '') => `<div class="calc-row ${cls}"><span>${esc(label)}</span><strong>${value}</strong></div>`;
   return `
-    ${pageHeader(`${monthLabel(month)} · 月度对账`, '把“账面推算”和“实际盘点”对上。先录实际流水、盘点账户，再在这里填期初个人资金和近期义务。', `<button class="btn ghost" type="button" data-action="go-transactions">${icon('ledger', 16)} 去流水账</button>`)}
+    ${pageHeader('月度对账', '', `<button class="btn ghost" type="button" data-action="go-transactions">${icon('ledger', 16)} 去流水</button>`)}
     <div class="recon-grid">
       <section class="card pad recon-card">
         <div class="card-head"><div><p class="eyebrow">STEP 01</p><h3>个人资金滚动表</h3></div>${badge('自动引用本月流水', 'mint')}</div>
@@ -1178,30 +1608,30 @@ function renderAiPage() {
   const providerRequestPreview = JSON.stringify({ model: cfg.model, messages, temperature: 0.3, stream: false }, null, 2);
   const configDisabled = app.ai.loading ? 'disabled' : '';
   return `
-    ${pageHeader('AI 总结 · 可选、透明、由你触发', '账本默认只在本机。只有你点击“调用 API”时，下面预览的汇总数据才会由本地服务转发到你填写的 API 地址；不会发送账号密码、原始流水摘要、备注、对方或凭证。', '')}
+    ${pageHeader('AI 总结', '', '')}
     <div class="inline-alert privacy">${icon('shield', 19)}<div><strong>隐私边界要讲清楚</strong><span>本应用不上传、不云同步账本。但调用云端大模型做总结，本质上就是把你选择发送的内容交给该 API 提供方处理；使用前请确认你信任该服务商，或改用本机 Ollama 模型，或只点“本地统计摘要”。</span></div></div>
     <div class="ai-grid">
       <section class="card pad ai-config-card">
         <div class="card-head"><div><p class="eyebrow">CONNECTION</p><h3>API 配置</h3></div>${badge('仅保存在此浏览器', 'mint')}</div>
         <form data-form="ai-config" id="aiConfigForm" class="form-stack" autocomplete="off">
-          <label class="field"><span>服务商预设</span><select id="aiPreset" name="preset">${Object.entries(AI_PRESETS).map(([id, p]) => opt(id, p.label, cfg.preset === id)).join('')}</select></label>
-          <label class="field"><span>API 地址（OpenAI 兼容的 Chat Completions 完整地址）</span><input id="aiEndpoint" name="endpoint" type="url" value="${esc(cfg.endpoint)}" placeholder="https://…/v1/chat/completions" spellcheck="false" required></label>
+          <label class="field"><span>服务商</span><select id="aiPreset" name="preset">${Object.entries(AI_PRESETS).map(([id, p]) => opt(id, p.label, cfg.preset === id)).join('')}</select></label>
+          <label class="field"><span>接口地址</span><input id="aiEndpoint" name="endpoint" type="url" value="${esc(cfg.endpoint)}" placeholder="https://…/v1/chat/completions" spellcheck="false" required></label>
           <div class="form-row">
-            <label class="field grow"><span>模型名称</span><input id="aiModel" name="model" type="text" value="${esc(cfg.model)}" placeholder="例如 deepseek-chat" spellcheck="false" required></label>
-            <label class="field grow"><span>API Key（本机模型可留空）</span><input id="aiApiKey" name="apiKey" type="password" value="${esc(cfg.apiKey)}" placeholder="sk-… 或留空" autocomplete="new-password" spellcheck="false"></label>
+            <label class="field grow"><span>模型</span><input id="aiModel" name="model" type="text" value="${esc(cfg.model)}" placeholder="deepseek-chat" spellcheck="false" required></label>
+            <label class="field grow"><span>API Key</span><input id="aiApiKey" name="apiKey" type="password" value="${esc(cfg.apiKey)}" placeholder="sk-… 或留空" autocomplete="new-password" spellcheck="false"></label>
           </div>
           <div class="check-row">
-            <label class="check-label"><input type="checkbox" id="aiRemember" name="rememberKey" ${cfg.rememberKey ? 'checked' : ''}><span>在这台设备的浏览器里记住 API Key（不勾选则仅本次会话）</span></label>
-            <label class="check-label"><input type="checkbox" id="aiAnonymous" name="anonymous" ${cfg.anonymous ? 'checked' : ''}><span>匿名化分类名称（发送为“分类1、分类2…”）</span></label>
+            <label class="check-label"><input type="checkbox" id="aiRemember" name="rememberKey" ${cfg.rememberKey ? 'checked' : ''}><span>记住 API Key</span></label>
+            <label class="check-label"><input type="checkbox" id="aiAnonymous" name="anonymous" ${cfg.anonymous ? 'checked' : ''}><span>匿名化分类名</span></label>
           </div>
-          <div class="form-actions"><button class="btn ghost" type="submit">${icon('check', 16)} 保存 API 配置</button><span class="hint">API Key 不进入账本、不会导出备份，也不会写入服务器数据目录。</span></div>
+          <div class="form-actions"><button class="btn ghost" type="submit">${icon('check', 16)} 保存配置</button></div>
         </form>
       </section>
       <section class="card pad ai-preview-card">
-        <div class="card-head"><div><p class="eyebrow">WHAT WILL BE SENT</p><h3>本次将发送的数据预览</h3></div>${badge(monthLabel(app.month), 'mint')}</div>
+        <div class="card-head"><h3>发送预览</h3><div class="head-badges">${badge('仅汇总', 'green')}${badge(monthLabel(app.month), 'mint')}</div></div>
         <p class="hint">下面就是点击“调用 API”时发送给提供方的请求体（不显示 <code>Authorization</code> 密钥头）。分类名称是否显示由上面的匿名化开关决定。这里没有原始流水、备注、对方或账户名称。</p>
         <details class="preview-details" open><summary>展开 / 收起预览 <span class="muted">共 ${providerRequestPreview.length} 个字符 · 发给 ${esc(cfg.model || '未填写模型')}</span></summary><pre class="code-preview">${esc(providerRequestPreview)}</pre></details>
-        <div class="ai-actions"><button class="btn ghost" type="button" data-action="ai-local" ${configDisabled}>${icon('lock', 16)} 生成本地统计摘要（不联网）</button><button class="btn primary" type="button" data-action="ai-run" ${configDisabled}>${icon('sparkles', 16)} ${app.ai.loading ? '正在调用 API…' : '调用 API 生成总结'}</button></div>
+        <div class="ai-actions"><button class="btn ghost" type="button" data-action="ai-local" ${configDisabled}>${icon('lock', 16)} 本地摘要</button><button class="btn primary" type="button" data-action="ai-run" ${configDisabled}>${icon('sparkles', 16)} ${app.ai.loading ? '生成中…' : '生成总结'}</button></div>
       </section>
     </div>
     ${renderAiResult()}
@@ -1233,7 +1663,7 @@ function renderSettings() {
     })
     .join('');
   return `
-    ${pageHeader('设置 · 可扩展的选项与数据', '资金属性决定个人资金口径，分类决定预算归集。可以自由增改；已被流水使用的选项不能直接删除，避免历史数据失真。', '')}
+    ${pageHeader('设置', '', '')}
     <div class="settings-grid">
       <section class="card table-card">
         <div class="card-head pad-inline"><div><p class="eyebrow">ATTRIBUTES</p><h3>资金属性</h3></div><button class="btn ghost small" type="button" data-action="attr-new">${icon('plus', 15)} 添加属性</button></div>
@@ -1258,7 +1688,7 @@ function renderSettings() {
       </section>
       <section class="card pad">
         <div class="card-head"><div><p class="eyebrow">BACKUP & PORTABILITY</p><h3>数据与备份</h3></div></div>
-        <p class="settings-desc">你的账本以 <strong>AES-256-GCM 加密</strong>保存在本项目的 <code>data/vaults/</code> 目录。导出备份会得到<strong>未加密的明文 JSON</strong>，方便迁移或自行保存，请放在只有你能访问的位置，不要上传到公开仓库或公共云盘。</p>
+        <p class="settings-desc">账本加密保存在本机；导出的 JSON 为明文，请妥善保管。</p>
         <div class="backup-actions"><button class="btn primary" type="button" data-action="export-json">${icon('download', 16)} 导出明文备份 JSON</button><label class="btn ghost file-btn">${icon('upload', 16)} 导入备份 JSON<input id="importFile" type="file" accept=".json,application/json" hidden></label></div>
         <div class="danger-zone neutral"><div><strong>恢复为空白模板</strong><p>清空本账号当前全部账本数据，恢复初始的通用分类、账户与空白记录。此操作不可撤销。</p></div><button class="btn danger-ghost small" type="button" data-action="reset-template">${icon('trash', 15)} 清空为模板</button></div>
       </section>
@@ -1810,6 +2240,11 @@ function openDeleteAccountModal() {
       }
       app.user = null;
       app.state = null;
+      disconnectSync();
+      app.revision = 0;
+      app.syncConflict = null;
+      app.pendingRemote = null;
+      app.serverInfo = null;
       app.ai.result = null;
       app.ai.error = '';
       history.replaceState(null, '', location.pathname);
@@ -1827,7 +2262,14 @@ async function enterApp(user) {
   app.user = user;
   const data = await api('/api/state');
   app.state = normalizeState(data.state);
+  app.revision = Number.isInteger(data.revision) ? data.revision : 0;
+  app.user.revision = app.revision;
   app.lastSavedAt = data.updatedAt ?? user.updatedAt ?? null;
+  app.syncConflict = null;
+  app.pendingRemote = null;
+  app.saveStatus = 'saved';
+  app.saveError = '';
+  app.serverInfo = null;
   const storedMonth = localStorage.getItem(`flexledger:month:${user.id}`);
   app.month = isValidMonth(storedMonth) ? storedMonth : currentMonth();
   app.txFilters = { month: app.month, search: '', attr: '', category: '', account: '', status: 'active' };
@@ -1838,6 +2280,7 @@ async function enterApp(user) {
   app.route = routeFromHash();
   if (!location.hash) history.replaceState(null, '', `${location.pathname}#/dashboard`);
   renderShell();
+  connectSync();
 }
 
 async function logout() {
@@ -1852,9 +2295,15 @@ async function logout() {
   } catch {
     /* ignore local logout errors */
   }
+  disconnectSync();
   if (uidForCleanup) sessionStorage.removeItem(`flexledger:ai:key:${uidForCleanup}`);
   app.user = null;
   app.state = null;
+  app.revision = 0;
+  app.syncConflict = null;
+  app.pendingRemote = null;
+  app.connection = 'connecting';
+  app.serverInfo = null;
   app.ai.result = null;
   app.ai.error = '';
   app.ai.loading = false;
@@ -1975,6 +2424,7 @@ async function runAiSummary() {
   } finally {
     app.ai.loading = false;
     if (app.route === 'ai') renderView();
+    maybeApplyRemote();
   }
 }
 
@@ -2037,6 +2487,41 @@ async function handleAction(el, event) {
       return;
     case 'modal-close':
       closeModal(false);
+      return;
+    case 'sync-info':
+      await openSyncInfo();
+      return;
+    case 'sync-now':
+      await syncNow();
+      return;
+    case 'copy-text': {
+      const text = el.dataset.text ?? '';
+      try {
+        await navigator.clipboard.writeText(text);
+        toast('已复制', 'success');
+      } catch {
+        toast('复制失败，请手动选择', 'error');
+      }
+      return;
+    }
+    case 'conflict-reload':
+      closeModal(false);
+      await loadRemoteConflict();
+      return;
+    case 'conflict-overwrite':
+      closeModal(false);
+      await overwriteLocalConflict();
+      return;
+    case 'mobile-more':
+      openMoreSheet();
+      return;
+    case 'modal-nav':
+      closeModal(false);
+      location.hash = `#/${el.dataset.route}`;
+      return;
+    case 'dash-chart':
+      app.dashChart = el.dataset.mode === 'categories' ? 'categories' : 'trend';
+      renderView();
       return;
     case 'logout':
       await logout();
@@ -2491,7 +2976,33 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden' && app.user && (savePending || app.saveStatus === 'saving')) {
     flushSave();
   }
+  if (document.visibilityState === 'visible' && app.user) pollSync();
 });
+
+let syncPollBusy = false;
+async function pollSync() {
+  if (syncPollBusy || !app.user || document.hidden || app.syncConflict) return;
+  if (app.saveStatus === 'saving' || savePending) return;
+  syncPollBusy = true;
+  try {
+    const meta = await api('/api/state/meta');
+    if (app.connection !== 'online') {
+      app.connection = 'online';
+      updateSaveBadge();
+    }
+    if (meta.revision > app.revision) await handleRemoteUpdate({ ...meta, clientId: null });
+  } catch (error) {
+    if (error.code === 'NETWORK' || error.status === 401) {
+      if (app.connection !== 'offline') {
+        app.connection = 'offline';
+        updateSaveBadge();
+      }
+    }
+  } finally {
+    syncPollBusy = false;
+  }
+}
+setInterval(pollSync, 6000);
 
 /* ------------------------------- boot ----------------------------- */
 

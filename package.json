@@ -1,8 +1,8 @@
 {
   "name": "local-flex-ledger",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Local-first, encrypted, multi-account personal finance ledger with an optional AI summary proxy.",
+  "description": "Local-first, encrypted, multi-account personal finance ledger with multi-device sync and an optional AI summary proxy.",
   "type": "module",
   "engines": {
     "node": ">=20"

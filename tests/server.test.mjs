@@ -42,6 +42,23 @@ function grabCookie(response) {
   return raw.split(';')[0];
 }
 
+async function readStreamUntil(reader, predicate, timeoutMs = 3000) {
+  const decoder = new TextDecoder();
+  let text = '';
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const remaining = timeoutMs - (Date.now() - start);
+    const result = await Promise.race([
+      reader.read(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`stream timeout: ${text.slice(-300)}`)), remaining)),
+    ]);
+    if (result.done) break;
+    text += decoder.decode(result.value, { stream: true });
+    if (predicate(text)) return text;
+  }
+  throw new Error(`stream did not match in time: ${text.slice(-300)}`);
+}
+
 test('local-first ledger server: full flow, isolation, encryption, AI proxy', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flex-ledger-test-'));
   const server = createLedgerServer({ dataDir });
@@ -58,6 +75,11 @@ test('local-first ledger server: full flow, isolation, encryption, AI proxy', as
     const health = await httpJson(base, '/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.json.ok, true);
+    const serverInfo = await httpJson(base, '/api/server-info');
+    assert.equal(serverInfo.status, 200);
+    assert.equal(serverInfo.json.lan, false);
+    assert.equal(serverInfo.json.urls.length, 1);
+    assert.match(serverInfo.json.urls[0], /^http:\/\/127\.0\.0\.1:\d+$/);
 
     // --- auth walls ---
     assert.equal((await httpJson(base, '/api/auth/me')).status, 401);
@@ -88,6 +110,7 @@ test('local-first ledger server: full flow, isolation, encryption, AI proxy', as
     const initial = await httpJson(base, '/api/state', { cookie: aliceCookie });
     assert.equal(initial.status, 200);
     assert.deepEqual(initial.json.state, { version: 1 });
+    assert.equal(initial.json.revision, 0);
     const sampleState = {
       version: 1,
       transactions: [
@@ -99,8 +122,47 @@ test('local-first ledger server: full flow, isolation, encryption, AI proxy', as
     const saved = await httpJson(base, '/api/state', { method: 'PUT', cookie: aliceCookie, body: { state: sampleState } });
     assert.equal(saved.status, 200, saved.text);
     assert.ok(saved.json.updatedAt);
+    assert.equal(saved.json.revision, 1);
     const loaded = await httpJson(base, '/api/state', { cookie: aliceCookie });
     assert.deepEqual(loaded.json.state, sampleState);
+    assert.equal(loaded.json.revision, 1);
+
+    // --- optimistic concurrency: a stale device cannot overwrite a newer revision ---
+    const staleSave = await httpJson(base, '/api/state', {
+      method: 'PUT', cookie: aliceCookie, body: { state: { ...sampleState, stale: true }, baseRevision: 0 },
+    });
+    assert.equal(staleSave.status, 409);
+    assert.equal(staleSave.json.code, 'SYNC_CONFLICT');
+    assert.equal(staleSave.json.revision, 1);
+    assert.deepEqual((await httpJson(base, '/api/state', { cookie: aliceCookie })).json.state, sampleState);
+    const secondSave = await httpJson(base, '/api/state', {
+      method: 'PUT', cookie: aliceCookie, body: { state: sampleState, baseRevision: 1, clientId: 'test-device-b' },
+    });
+    assert.equal(secondSave.status, 200, secondSave.text);
+    assert.equal(secondSave.json.revision, 2);
+    const meta = await httpJson(base, '/api/state/meta', { cookie: aliceCookie });
+    assert.equal(meta.json.revision, 2);
+
+    // --- another logged-in device receives the revision change over SSE ---
+    const abort = new AbortController();
+    const sseResponse = await fetch(base + '/api/events', {
+      headers: { Cookie: aliceCookie },
+      signal: abort.signal,
+    });
+    assert.equal(sseResponse.status, 200);
+    assert.match(sseResponse.headers.get('content-type'), /text\/event-stream/);
+    const sseReader = sseResponse.body.getReader();
+    const hello = await readStreamUntil(sseReader, (text) => text.includes('event: sync'));
+    assert.match(hello, /"revision":2/);
+    const pushFromOtherDevice = await httpJson(base, '/api/state', {
+      method: 'PUT', cookie: aliceCookie, body: { state: sampleState, baseRevision: 2, clientId: 'test-device-b' },
+    });
+    assert.equal(pushFromOtherDevice.status, 200);
+    assert.equal(pushFromOtherDevice.json.revision, 3);
+    const pushedEvent = await readStreamUntil(sseReader, (text) => text.includes('"revision":3'));
+    assert.match(pushedEvent, /"clientId":"test-device-b"/);
+    await sseReader.cancel();
+    abort.abort();
 
     // --- vault is encrypted on disk ---
     const vaultFile = path.join(dataDir, 'vaults', `${aliceId}.vault.json`);
@@ -122,6 +184,7 @@ test('local-first ledger server: full flow, isolation, encryption, AI proxy', as
     const bobCookie = grabCookie(bobReg.res);
     const bobState = await httpJson(base, '/api/state', { cookie: bobCookie });
     assert.deepEqual(bobState.json.state, { version: 1 });
+    assert.equal(bobState.json.revision, 0);
     const bobSave = await httpJson(base, '/api/state', { method: 'PUT', cookie: bobCookie, body: { state: { version: 1, note: 'bob only' } } });
     assert.equal(bobSave.status, 200);
     const aliceStill = await httpJson(base, '/api/state', { cookie: aliceCookie });
