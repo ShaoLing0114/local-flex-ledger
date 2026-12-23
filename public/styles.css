@@ -984,3 +984,29 @@ dialog.modal::backdrop { background: rgba(5, 24, 21, 0.58); backdrop-filter: blu
   .summary-pills { gap: 5px; }
   .pill { font-size: 9.5px; padding: 4px 8px; }
 }
+
+/* GitHub sign-in */
+.auth-github { display: flex; flex-direction: column; gap: 6px; margin-bottom: 15px; }
+.github-btn {
+  width: 100%; min-height: 44px; justify-content: center; gap: 9px;
+  border-color: #1b1f23; background: #1b1f23; color: #fff;
+  border-radius: 12px; font-size: 13px; font-weight: 650;
+  box-shadow: 0 8px 18px rgba(10, 15, 20, .15);
+}
+.github-btn:hover { background: #262c31; color: #fff; }
+.github-btn .icon { color: #fff; }
+.github-btn[disabled] { opacity: .55; box-shadow: none; transform: none; }
+.auth-provider-note { color: #927238; text-align: center; font-size: 10px; }
+.auth-or { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; color: var(--muted); font-size: 10.5px; }
+.auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--line-soft); }
+.auth-tabs { margin-top: 0 !important; }
+.github-identity { display: flex; align-items: center; gap: 11px; margin-bottom: 17px; }
+.github-badge { width: 45px; height: 45px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 14px; background: #1b1f23; color: #fff; }
+.github-identity strong { display: block; font-family: var(--font-display); font-size: 20px; font-weight: 600; line-height: 1.2; }
+.github-identity small { display: block; margin-top: 2px; color: var(--muted); font-size: 9.5px; letter-spacing: .08em; }
+.github-pending .auth-head h2 { margin-bottom: 8px; }
+.github-pending .auth-head { margin-bottom: 15px; }
+.github-pending .auth-head p { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.github-cancel { width: 100%; justify-content: center; margin-top: 11px; }
+.github-username { margin: 11px 0 0; text-align: center; color: var(--muted); font-size: 10px; }
+.github-linked { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 10px; border: 1px solid #cfe3d8; border-radius: 10px; background: #eef7f1; color: #1e6b55; font-size: 11px; font-weight: 650; }

@@ -33,6 +33,16 @@
 - 冲突处理弹窗只提供「载入最新版本」或「用本机覆盖」；不会静默覆盖另一台设备的修改。
 - `GET /api/server-info` 无需登录，返回协议、端口与可访问的局域网 URL，用于「多端同步」面板显示访问地址；不返回账号或账本内容。
 
+## GitHub OAuth
+
+- 只有部署者在环境变量里配置 `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` 后才启用；`/api/server-info` 只暴露一个布尔值 `githubOAuth`，不暴露 Client Secret。
+- 授权范围默认仅 `read:user`；回调只读取 GitHub 数字 ID 与 login，不请求邮箱、仓库或其他资料。GitHub access token 仅在回调期间用于读取 `/user`，不落盘、不写日志、不放进账号文件。
+- OAuth `state` 为随机 192-bit，服务端 Map 有 10 分钟过期，同时写入 `HttpOnly; SameSite=Lax` Cookie，双检查；回调后立即删除。
+- 授权成功后不会直接建立账本会话，只发一个 10 分钟有效的短期 pending ticket（HttpOnly Cookie + 服务端内存）。**必须再输入账本加密密码**（新用户是设置密码）才派生密钥并创建正式会话；仅靠 GitHub 身份不能解密账本。
+- 已有账号绑定 GitHub 必须先已登录，再通过同源 `POST /api/auth/github/link/start` 生成 state；同一 GitHub ID 不能绑定到两个账号；不会按 GitHub 用户名自动绑定同名本机账号。
+- 持久化的 `users.json` 只新增 `githubId`、`githubLogin`。删除账号会一并移除绑定。
+- OAuth 需要访问 GitHub；使用 HTTP 回调时 OAuth code 与 state 可能经过明文网络，远程部署请使用 HTTPS / Tailscale。
+
 ## AI 通道
 
 - 默认不联网调用 AI；本地统计摘要完全由 `public/js/store.js` 生成，无网络请求。

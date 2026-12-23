@@ -8,5 +8,9 @@ if errorlevel 1 (
   exit /b 1
 )
 echo 正在启动多端同步模式… 请让手机 / 平板连接同一 Wi-Fi，并访问下方打印的地址。
-node server.mjs --lan
+if exist .env (
+  node --env-file=.env server.mjs --lan %*
+) else (
+  node server.mjs --lan %*
+)
 if errorlevel 1 pause

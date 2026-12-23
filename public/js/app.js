@@ -109,6 +109,8 @@ const app = {
   route: 'dashboard',
   authMode: 'login',
   authBusy: false,
+  githubEnabled: false,
+  githubPending: null,
   saveStatus: 'saved',
   saveError: '',
   lastSavedAt: null,
@@ -535,11 +537,8 @@ function persistAiConfig(cfg) {
 
 /* -------------------------- auth screens -------------------------- */
 
-function renderAuth() {
-  document.title = '本机灵活账本 · 登录';
-  const isLogin = app.authMode === 'login';
-  root.innerHTML = `
-    <div class="auth-page">
+function authHeroHtml() {
+  return `
       <section class="auth-hero">
         <div class="hero-glow one"></div><div class="hero-glow two"></div>
         <div class="hero-content">
@@ -548,39 +547,74 @@ function renderAuth() {
             <div><strong>本机灵活账本</strong><span>LOCAL FLEX LEDGER</span></div>
           </div>
           <div class="hero-copy">
-            <p class="hero-kicker">LOCAL-FIRST · PRIVATE BY DEFAULT</p>
-            <h1>你的账本，<br><em>只住在你的电脑里。</em></h1>
-            <p class="hero-lead">一个开源的本地记账与对账工作台。没有云同步、没有遥测，每个本机账号都有独立的加密保险库。</p>
+            <p class="hero-kicker">LOCAL-FIRST · ENCRYPTED · SYNCED</p>
+            <h1>你的账本，<br><em>只住在可信的地方。</em></h1>
           </div>
           <div class="hero-cards">
-            <div class="hero-mini"><span class="hero-mini-icon">${icon('lock', 20)}</span><div><strong>本机加密</strong><p>AES-256-GCM · scrypt 派生密钥</p></div></div>
-            <div class="hero-mini"><span class="hero-mini-icon">${icon('users', 20)}</span><div><strong>多账号独立</strong><p>各自登录、各自数据、各自密码</p></div></div>
-            <div class="hero-mini"><span class="hero-mini-icon">${icon('sparkles', 20)}</span><div><strong>可选 AI 总结</strong><p>只发送你点击确认的汇总数据</p></div></div>
+            <div class="hero-mini"><span class="hero-mini-icon">${icon('lock', 20)}</span><div><strong>本机加密</strong><p>AES-256-GCM</p></div></div>
+            <div class="hero-mini"><span class="hero-mini-icon">${icon('sync', 20)}</span><div><strong>多端同步</strong><p>一个账号 · 多台设备</p></div></div>
+            <div class="hero-mini"><span class="hero-mini-icon">${icon('sparkles', 20)}</span><div><strong>可选 AI 总结</strong><p>由你主动触发</p></div></div>
           </div>
-          <p class="hero-foot">${icon('shield', 15)} 这是运行在你电脑上的本地网页。账号与账本不会主动离开本机。</p>
         </div>
-      </section>
+      </section>`;
+}
+
+function renderAuth() {
+  if (app.githubPending) {
+    renderGithubPending();
+    return;
+  }
+  document.title = '本机灵活账本 · 登录';
+  const isLogin = app.authMode === 'login';
+  const githubButton = app.githubEnabled
+    ? `<a class="btn github-btn" href="/api/auth/github/start">${icon('github', 19)} 使用 GitHub 登录</a>`
+    : `<button class="btn github-btn" type="button" disabled>${icon('github', 19)} 使用 GitHub 登录</button><div class="auth-provider-note">GitHub OAuth 未配置</div>`;
+  root.innerHTML = `
+    <div class="auth-page">
+      ${authHeroHtml()}
       <section class="auth-panel">
         <div class="auth-card">
-          <div class="auth-head">
-            <p class="eyebrow">${isLogin ? 'WELCOME BACK' : 'FIRST TIME HERE'}</p>
-            <h2>${isLogin ? '登录本机账号' : '创建本机账号'}</h2>
-            <p>${isLogin ? '输入你的本机账号密码，解密你的私人账本。' : '账号只保存在这台电脑上。密码同时用于加密账本，忘记后无法找回。'}</p>
-          </div>
+          <div class="auth-head"><h2>${isLogin ? '登录' : '创建本机账号'}</h2></div>
+          <div class="auth-github">${githubButton}</div>
+          <div class="auth-or"><span>或使用本机账号</span></div>
           <div class="auth-tabs" role="tablist">
             <button type="button" role="tab" class="${isLogin ? 'active' : ''}" data-action="auth-tab" data-mode="login" aria-selected="${isLogin}">登录</button>
             <button type="button" role="tab" class="${!isLogin ? 'active' : ''}" data-action="auth-tab" data-mode="register" aria-selected="${!isLogin}">创建账号</button>
           </div>
           <form data-form="auth" class="auth-form" novalidate>
-            <label class="field"><span>用户名</span><input name="username" type="text" autocomplete="username" maxlength="32" placeholder="${isLogin ? '你的本机用户名' : '2–32 个字符，例如：小账本'}" required></label>
+            <label class="field"><span>用户名</span><input name="username" type="text" autocomplete="username" maxlength="32" placeholder="${isLogin ? '本机用户名' : '2–32 个字符'}" required></label>
             <label class="field"><span>密码</span><input name="password" type="password" autocomplete="${isLogin ? 'current-password' : 'new-password'}" maxlength="256" placeholder="${isLogin ? '输入密码' : '至少 8 个字符'}" required></label>
             ${isLogin ? '' : `<label class="field"><span>确认密码</span><input name="confirm" type="password" autocomplete="new-password" maxlength="256" placeholder="再输入一次" required></label>`}
             <div id="authError" class="auth-error" role="alert"></div>
-            <button class="btn primary auth-submit" type="submit" ${app.authBusy ? 'disabled' : ''}>${app.authBusy ? '请稍候…' : isLogin ? '解锁我的账本' : '创建并进入'}</button>
+            <button class="btn primary auth-submit" type="submit" ${app.authBusy ? 'disabled' : ''}>${app.authBusy ? '请稍候…' : isLogin ? '登录' : '创建并进入'}</button>
           </form>
-          <div class="auth-note">${icon('info', 15)} 同一台电脑上可以创建多个相互隔离的账号；数据文件位于项目的 <code>data/</code> 目录。</div>
         </div>
-        <p class="auth-legal">本地运行 · 不联网也能记账 · 开源代码可见</p>
+      </section>
+    </div>`;
+}
+
+function renderGithubPending() {
+  const p = app.githubPending;
+  document.title = p.isNew ? '设置账本密码 · 本机灵活账本' : '解锁账本 · 本机灵活账本';
+  root.innerHTML = `
+    <div class="auth-page">
+      ${authHeroHtml()}
+      <section class="auth-panel">
+        <div class="auth-card github-pending">
+          <div class="github-identity"><span class="github-badge">${icon('github', 23)}</span><div><strong>@${esc(p.githubLogin)}</strong><small>GitHub</small></div></div>
+          <div class="auth-head">
+            <h2>${p.isNew ? '设置账本密码' : '输入账本密码'}</h2>
+            <p>${p.isNew ? '密码用于加密你的离线账本，至少 8 个字符。' : '解锁这个账号的加密账本。'}</p>
+          </div>
+          <form data-form="github-complete" class="auth-form" novalidate>
+            <label class="field"><span>账本密码</span><input name="password" type="password" autocomplete="${p.isNew ? 'new-password' : 'current-password'}" maxlength="256" placeholder="至少 8 个字符" required></label>
+            ${p.isNew ? `<label class="field"><span>确认密码</span><input name="confirm" type="password" autocomplete="new-password" maxlength="256" placeholder="再输入一次" required></label>` : ''}
+            <div id="authError" class="auth-error" role="alert"></div>
+            <button class="btn primary auth-submit" type="submit">${p.isNew ? '创建并进入' : '解锁'}</button>
+          </form>
+          <button class="btn ghost github-cancel" type="button" data-action="github-cancel">返回</button>
+          ${p.isNew && p.suggestedUsername ? `<p class="github-username">账号：${esc(p.suggestedUsername)}</p>` : ''}
+        </div>
       </section>
     </div>`;
 }
@@ -1683,7 +1717,10 @@ function renderSettings() {
           <div class="avatar big">${esc((app.user?.username ?? '?').slice(0, 1).toUpperCase())}</div>
           <div><strong>${esc(app.user?.username ?? '')}</strong><span>创建于 ${esc(fmtDateTime(app.user?.createdAt))} · 最近保存 ${esc(fmtDateTime(app.lastSavedAt ?? app.user?.updatedAt))}</span><p>每个本机账号独立目录、独立盐值、独立 AES-256-GCM 密钥。密码忘记无法恢复，请自己保管好并定期导出加密之外的自有备份。</p></div>
         </div>
-        <div class="form-actions wrap"><button class="btn ghost" type="button" data-action="change-password">${icon('key', 16)} 修改密码</button><button class="btn ghost" type="button" data-action="logout">${icon('logout', 16)} 退出登录</button></div>
+        <div class="form-actions wrap">
+          ${app.user?.githubLogin ? `<span class="github-linked">${icon('github', 16)} @${esc(app.user.githubLogin)}</span>` : app.githubEnabled ? `<button class="btn ghost" type="button" data-action="github-link">${icon('github', 16)} 绑定 GitHub</button>` : ''}
+          <button class="btn ghost" type="button" data-action="change-password">${icon('key', 16)} 修改密码</button><button class="btn ghost" type="button" data-action="logout">${icon('logout', 16)} 退出登录</button>
+        </div>
         <div class="danger-zone"><div><strong>删除本机账号</strong><p>永久删除此账号的加密账本和登录记录，无法撤销。若还需要数据请先导出备份。</p></div><button class="btn danger-ghost small" type="button" data-action="delete-account">${icon('trash', 15)} 删除账号</button></div>
       </section>
       <section class="card pad">
@@ -2309,6 +2346,7 @@ async function logout() {
   app.ai.loading = false;
   app.ai.config = { preset: 'deepseek', endpoint: AI_PRESETS.deepseek.endpoint, model: AI_PRESETS.deepseek.model, apiKey: '', rememberKey: false, anonymous: false };
   app.authMode = 'login';
+  app.githubPending = null;
   history.replaceState(null, '', location.pathname);
   renderAuth();
   toast('已退出，并清除本次会话的 API Key', 'success');
@@ -2475,6 +2513,54 @@ async function handleAuthSubmit(form) {
   }
 }
 
+async function handleGithubComplete(form) {
+  if (app.authBusy) return;
+  const pending = app.githubPending;
+  if (!pending) {
+    renderAuth();
+    return;
+  }
+  const fd = new FormData(form);
+  const password = String(fd.get('password') ?? '');
+  const confirm = String(fd.get('confirm') ?? '');
+  const errEl = document.getElementById('authError');
+  const setError = (text) => {
+    if (errEl) errEl.textContent = text;
+  };
+  if (!password) return setError('请输入账本密码。');
+  if (pending.isNew) {
+    if (password.length < 8) return setError('账本密码至少需要 8 个字符。');
+    if (password !== confirm) return setError('两次输入的密码不一致。');
+  }
+  app.authBusy = true;
+  const btn = form.querySelector('button[type=submit]');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = pending.isNew ? '正在创建…' : '正在解锁…';
+  }
+  try {
+    const response = await api('/api/auth/github/complete', { method: 'POST', body: { password } });
+    app.authBusy = false;
+    app.githubPending = null;
+    await enterApp(response.user);
+    toast(pending.isNew ? 'GitHub 账号已创建，账本已加密保存' : '已通过 GitHub 登录', 'success');
+  } catch (error) {
+    app.authBusy = false;
+    if (error.code === 'GITHUB_TICKET_INVALID' || error.status === 401 && /过期/.test(error.message)) {
+      app.githubPending = null;
+      renderAuth();
+      const freshError = document.getElementById('authError');
+      if (freshError) freshError.textContent = 'GitHub 登录状态已过期，请重新登录。';
+      return;
+    }
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = pending.isNew ? '创建并进入' : '解锁';
+    }
+    setError(errorMessage(error));
+  }
+}
+
 async function handleAction(el, event) {
   const action = el.dataset.action;
   const id = el.dataset.id;
@@ -2484,6 +2570,24 @@ async function handleAction(el, event) {
       app.authMode = el.dataset.mode === 'register' ? 'register' : 'login';
       app.authBusy = false;
       renderAuth();
+      return;
+    case 'github-cancel':
+      try {
+        await api('/api/auth/github/cancel', { method: 'POST' });
+      } catch {
+        /* ignore */
+      }
+      app.githubPending = null;
+      app.authBusy = false;
+      renderAuth();
+      return;
+    case 'github-link':
+      try {
+        const response = await api('/api/auth/github/link/start', { method: 'POST', body: {} });
+        if (response.authorizeUrl) location.href = response.authorizeUrl;
+      } catch (error) {
+        toast(errorMessage(error), 'error');
+      }
       return;
     case 'modal-close':
       closeModal(false);
@@ -2806,6 +2910,10 @@ document.addEventListener('submit', async (event) => {
     await handleAuthSubmit(form);
     return;
   }
+  if (kind === 'github-complete') {
+    await handleGithubComplete(form);
+    return;
+  }
   if (kind === 'confirm') {
     closeModal(true);
     return;
@@ -3008,12 +3116,38 @@ setInterval(pollSync, 6000);
 
 async function init() {
   try {
+    const info = await api('/api/server-info');
+    app.serverInfo = info;
+    app.githubEnabled = Boolean(info.githubOAuth);
+  } catch {
+    /* keep defaults */
+  }
+  const params = new URLSearchParams(location.search);
+  const ghError = params.get('github_error');
+  const ghLinked = params.get('github_linked');
+  const ghAuth = params.get('github_auth');
+  if (params.has('github_error') || params.has('github_linked') || params.has('github_auth')) {
+    history.replaceState(null, '', `${location.pathname}${location.hash}`);
+  }
+  try {
     const me = await api('/api/auth/me');
     await enterApp(me.user);
+    if (ghLinked) toast('GitHub 已绑定', 'success');
+    if (ghError) toast(`GitHub：${ghError}`, 'error');
   } catch {
     app.user = null;
     app.authMode = 'login';
+    app.githubPending = null;
+    try {
+      const pending = await api('/api/auth/github/pending');
+      if (pending.pending) app.githubPending = pending;
+    } catch {
+      /* GitHub login may be disabled or offline */
+    }
     renderAuth();
+    const errEl = document.getElementById('authError');
+    if (ghError && errEl) errEl.textContent = `GitHub：${ghError}`;
+    else if (ghAuth && !app.githubPending && errEl) errEl.textContent = 'GitHub 登录状态已过期，请重试。';
   }
 }
 

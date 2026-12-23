@@ -13,6 +13,7 @@
 - **可扩展的数据模型**：资金属性、收支分类、账户都可以自己添加、改名、调影响方式；分类决定预算归集，资金属性决定是否计入个人收支。
 - **简洁的界面**：总览只留大数字、关键指标、可切换的「收支趋势 / 支出分类」图表与预算进度；解释性文字移到 README；更多功能收进按钮和弹层。
 - **可交互**：趋势/分类切换、点击流水直接编辑、预算进度、移动端卡片式流水、悬浮记一笔、实时同步状态、同步冲突一键处理。
+- **GitHub 登录**：登录页「使用 GitHub 登录」，首次授权后设置一次账本加密密码，以后同一 GitHub 账号直接回到自己的账本；本机已有账号也可在设置里绑定 GitHub。
 - **一个账号多端同步**：同一账号在电脑、平板、手机登录同一个服务地址即可；SSE 推送 + 轮询兜底，保存带版本号，冲突时选择「载入最新版本」或「用本机覆盖」。
 - **每月切换**：顶栏的月份选择器统一驱动总览、预算、月度对账；流水账另有全部月份筛选。
 - **无构建、零 npm 依赖**：只需要 Node.js 20+，原生 HTML / CSS / ES Modules + Node 内置模块。
@@ -106,6 +107,54 @@ http://192.168.1.23:8787
 - 两台设备**几乎同时编辑**时：后保存的一方会收到 `409 SYNC_CONFLICT`，界面弹出「账本已在其他设备更新」，由你选择「载入最新版本」或「用本机覆盖」。不会静默覆盖另一台设备的修改。
 - 同一个浏览器开多个标签页也按独立标签同步。
 
+## GitHub 登录
+
+![GitHub 登录界面](docs/screenshots/github-login.png)
+
+登录页主按钮是「使用 GitHub 登录」。流程是标准 GitHub OAuth（只申请 `read:user`，只读取 GitHub 数字 ID 与 login，不读取邮箱、仓库或私有资料，access token 用完即弃、不落盘）。
+
+**GitHub 登录 ≠ 账本加密密码。** 账本仍然用只有你自己知道的密码派生密钥加密，GitHub 只负责证明“你是这个 GitHub 用户”：
+
+- **第一次用 GitHub 登录**：授权后自动创建一个账号（用户名默认取 GitHub login），要求你设置一次「账本密码」（至少 8 位）用于加密账本。
+- **同一 GitHub 再次登录**：授权后输入一次账本密码解锁；之后按顶栏「已同步」即可跨设备访问同一账本。
+- **已有本机账号**：设置 → 本机账号 → 「绑定 GitHub」。绑定后也可以从登录页走 GitHub 流程，但仍需输入该账号原有账本密码。
+- **忘记账本密码**：GitHub 是身份认证，不提供解密密钥，无法帮你找回账本密码。请自己保存好。
+- GitHub 账号只绑定到一个账本账号；若该 GitHub 已被其他账号绑定，会提示失败。
+
+### 配置 GitHub OAuth App
+
+仓库里**不包含任何 GitHub Client Secret**。部署者需要自己创建一个 OAuth App（免费）：
+
+1. GitHub → Settings → Developer settings → **OAuth Apps** → **New OAuth App**。
+2. Homepage URL：你的访问地址，例如 `https://ledger.example.com`。
+3. Authorization callback URL：**`<你的访问地址>/api/auth/github/callback`**  
+   本机测试可填 `http://127.0.0.1:8787/api/auth/github/callback`。
+4. 创建后拿到 **Client ID**，再生成一个 **Client Secret**。
+5. 最简单：复制 `.env.example` 为 `.env`，填入 Client ID / Client Secret / `PUBLIC_URL`。Windows 的 `start.cmd` 与 `start-lan.cmd` 会自动加载 `.env`；命令行也可用 `node --env-file=.env server.mjs --lan` 启动。`.env` 已被 `.gitignore` 排除，**不要提交真实 Secret**。
+
+也可以直接设置当前终端的环境变量后启动：
+
+```powershell
+# PowerShell（仅进程环境变量，不会写进仓库）
+$env:GITHUB_CLIENT_ID='你的 Client ID'
+$env:GITHUB_CLIENT_SECRET='你的 Client Secret'
+$env:PUBLIC_URL='https://ledger.example.com'   # 可省略；建议设置为你实际使用的访问地址
+node server.mjs --lan
+```
+
+```bat
+rem cmd / start-lan.cmd 用户可先 set 再启动
+set GITHUB_CLIENT_ID=你的 Client ID
+set GITHUB_CLIENT_SECRET=你的 Client Secret
+set PUBLIC_URL=https://ledger.example.com
+start-lan.cmd
+```
+
+- **必须在浏览器能访问 GitHub、GitHub 也能跳回你的回调地址的环境中**。纯离线 / 仅局域网的 IP 如果无法被 GitHub 回跳，就不适合用 GitHub OAuth；请使用可访问的域名 HTTPS 或 Tailscale HTTPS 地址。
+- 设备（电脑 / 手机 / 平板）请统一访问 `PUBLIC_URL` 对应的地址；GitHub OAuth 的 `redirect_uri` 会按请求来源推导，也可以用 `GITHUB_CALLBACK_URL` 显式指定完整回调地址。
+- 可选环境变量：`GITHUB_SCOPES`（默认 `read:user`）、`GITHUB_CALLBACK_URL`、`GITHUB_AUTHORIZE_URL`、`GITHUB_TOKEN_URL`、`GITHUB_USER_URL`（一般不用改，测试/企业代理可用）。
+- 未配置 `GITHUB_CLIENT_ID` + `GITHUB_CLIENT_SECRET` 时，登录页的 GitHub 按钮显示为禁用「未配置」，本机用户名/密码仍可使用。
+
 ## 第一次使用：三分钟上手
 
 1. **盘点一次**：进入「账户与储蓄」→ 编辑每个账户，填入已核对的实际期初余额。不知道就留空，页面会显示“待盘点”，不会当 0。点「设置储蓄目标」可填自己的目标。
@@ -175,6 +224,7 @@ API Key 只存在浏览器里：不勾选“记住”时放 `sessionStorage`（�
 - 账本用 **AES-256-GCM** 加密，带随机 nonce 与认证标签；落盘文件见 `data/vaults/<账号id>.vault.json`。每次保存先保留上一版加密 `.bak` 再原子写入。
 - 登录态使用随机 256-bit 会话令牌 + `HttpOnly; SameSite=Strict` Cookie；加密密钥仅存在服务进程内存中，服务重启后需要重新登录。
 - 账号保存带 `revision` 版本号；多端同步只交换版本通知和加密通道里的最新状态，SSE 事件本身不含财务数据。
+- GitHub OAuth 只是第二登录入口：`users.json` 只额外存 GitHub 数字 ID 与 login；不存 access token、不存邮箱、不存 GitHub 密码。OAuth `state` 与短期 pending ticket 都只在服务内存中且带过期时间。
 - 修改密码会重新派生密钥、重新加密整个账本，旧密码立即失效，其他会话被注销。
 - 删除账号会删除该账号的加密账本及加密备份，不可撤销；请先自行导出备份。
 
@@ -192,6 +242,7 @@ API Key 只存在浏览器里：不勾选“记住”时放 `sessionStorage`（�
 flex-ledger-app/
 ├─ server.mjs                 # 零依赖本地服务：账号、加密保险库、多端同步/SSE、AI 代理
 ├─ start.cmd / start-lan.cmd  # Windows 本机启动 / 局域网多端同步启动
+├─ .env.example               # GitHub OAuth / 端口 / TLS 环境变量示例（复制为 .env）
 ├─ public/
 │  ├─ index.html
 │  ├─ styles.css              # 手写响应式设计
@@ -206,7 +257,7 @@ flex-ledger-app/
 │  └─ demo-state.json         # 纯合成演示数据
 ├─ docs/screenshots/          # 合成数据截图
 ├─ scripts/make_demo.mjs      # 重新生成合成演示数据
-├─ tests/                     # node:test 集成/计算测试
+├─ tests/                     # node:test 集成/计算测试（含 mock GitHub OAuth）
 ├─ data/                      # 运行时私人数据（.gitignore，永不提交）
 ├─ LICENSE                    # MIT
 └─ SECURITY.md
@@ -230,7 +281,7 @@ node scripts/make_demo.mjs
 
 前端是原生 ES Modules，没有构建步骤；改完 `public/` 后刷新浏览器即可（老会话在服务端内存中，改 `server.mjs` 后需重启 `node server.mjs` 并重新登录）。
 
-测试已覆盖：注册/登录/错误密码、账号隔离、AES-GCM 密文落盘、修改密码重新加密、删除账号、AI 代理、**revision 自增、过期版本写入返回 409、SSE 收到另一设备更新通知**、空白模板无个人信息、合成演示计算勾稽、匿名 AI 汇总不包含名称。另用无头 Chrome 做了桌面/平板/手机布局、实时同步、冲突弹层两个处理分支的端到端检查。
+测试已覆盖：注册/登录/错误密码、账号隔离、AES-GCM 密文落盘、修改密码重新加密、删除账号、AI 代理、**revision 自增、过期版本写入返回 409、SSE 收到另一设备更新通知**、空白模板无个人信息、合成演示计算勾稽、匿名 AI 汇总不包含名称；**GitHub OAuth 用本地 mock provider 测试了 state 校验、首次创建加密账号、返回解锁、错误密码、绑定已有账号、重复绑定拒绝、未配置时禁用**。另用无头 Chrome 做了桌面/平板/手机布局、实时同步、冲突弹层两个处理分支，以及 GitHub 首次设置密码/再次解锁的端到端检查。
 
 ## 开源范围与隐私提醒
 

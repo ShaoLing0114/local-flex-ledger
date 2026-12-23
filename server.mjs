@@ -22,9 +22,13 @@ const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const APP_NAME = '本机灵活账本';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const SESSION_COOKIE = 'flexledger_session';
+const OAUTH_STATE_COOKIE = 'flexledger_oauth_state';
+const GITHUB_TICKET_COOKIE = 'flexledger_github_ticket';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const GITHUB_TICKET_TTL_MS = 10 * 60 * 1000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_STATE_BYTES = 5 * 1024 * 1024;
 const SCRYPT_OPTIONS = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -52,7 +56,13 @@ class HttpError extends Error {
 }
 
 function publicUser(user) {
-  return { id: user.id, username: user.username, createdAt: user.createdAt, updatedAt: user.updatedAt ?? null };
+  return {
+    id: user.id,
+    username: user.username,
+    githubLogin: user.githubLogin ?? null,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt ?? null,
+  };
 }
 
 function normalizeUsername(value) {
@@ -174,7 +184,12 @@ class LedgerStore {
     return this.users.find((u) => u.id === id) ?? null;
   }
 
-  createUser(username, password) {
+  findUserByGithubId(githubId) {
+    if (!githubId) return null;
+    return this.users.find((u) => u.githubId === String(githubId)) ?? null;
+  }
+
+  createUser(username, password, github = null) {
     if (this.findUserByName(username)) throw new HttpError(409, '这个用户名已被本机账号使用。', 'USER_EXISTS');
     const id = `u_${crypto.randomBytes(9).toString('hex')}`;
     const authSalt = crypto.randomBytes(16);
@@ -192,6 +207,10 @@ class LedgerStore {
       authHash: authHash.toString('base64'),
       vaultSalt: vaultSalt.toString('hex'),
     };
+    if (github?.githubId) {
+      user.githubId = String(github.githubId);
+      user.githubLogin = String(github.githubLogin ?? '');
+    }
     this.users.push(user);
     this.saveUsers();
     this.writeVault(user.id, key, { version: 1 });
@@ -391,6 +410,109 @@ function serverUrls(bindHost, port, protocol = 'http') {
   });
 }
 
+function shortCookie(name, value, maxAgeSeconds = 600) {
+  return `${name}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
+}
+
+function clearShortCookie(name) {
+  return `${name}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`;
+}
+
+function redirect(res, location, extraHeaders = {}) {
+  res.writeHead(302, {
+    Location: location,
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    ...extraHeaders,
+  });
+  res.end();
+}
+
+function externalOrigin(req, protocol = 'http') {
+  const proto = String(req.headers['x-forwarded-proto'] ?? protocol).split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '').split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+function githubConfigFrom(options = {}) {
+  const src = options.github ?? {};
+  const env = process.env;
+  const clientId = src.clientId ?? env.GITHUB_CLIENT_ID ?? '';
+  const clientSecret = src.clientSecret ?? env.GITHUB_CLIENT_SECRET ?? '';
+  if (!clientId || !clientSecret) return null;
+  return {
+    clientId: String(clientId),
+    clientSecret: String(clientSecret),
+    authorizeUrl: String(src.authorizeUrl ?? env.GITHUB_AUTHORIZE_URL ?? 'https://github.com/login/oauth/authorize'),
+    tokenUrl: String(src.tokenUrl ?? env.GITHUB_TOKEN_URL ?? 'https://github.com/login/oauth/access_token'),
+    userUrl: String(src.userUrl ?? env.GITHUB_USER_URL ?? 'https://api.github.com/user'),
+    scopes: String(src.scopes ?? env.GITHUB_SCOPES ?? 'read:user'),
+    callbackUrl: src.callbackUrl ?? env.GITHUB_CALLBACK_URL ?? null,
+    publicUrl: src.publicUrl ?? env.PUBLIC_URL ?? null,
+  };
+}
+
+function githubCallbackUrl(req, github, protocol) {
+  if (github.callbackUrl) return github.callbackUrl;
+  if (github.publicUrl) return `${String(github.publicUrl).replace(/\/+$/, '')}/api/auth/github/callback`;
+  return `${externalOrigin(req, protocol)}/api/auth/github/callback`;
+}
+
+async function exchangeGithubCode(github, code, redirectUri) {
+  const body = new URLSearchParams({
+    client_id: github.clientId,
+    client_secret: github.clientSecret,
+    code,
+    redirect_uri: redirectUri,
+  });
+  let response;
+  try {
+    response = await fetch(github.tokenUrl, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': `LocalFlexLedger/${APP_VERSION}` },
+      body,
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new Error('无法连接 GitHub 授权服务');
+  }
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    /* handled below */
+  }
+  if (!response.ok || !data || data.error || !data.access_token) {
+    throw new Error('GitHub 授权未通过，请重试');
+  }
+  return String(data.access_token);
+}
+
+async function fetchGithubUser(github, accessToken) {
+  let response;
+  try {
+    response = await fetch(github.userUrl, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${accessToken}`,
+        'User-Agent': `LocalFlexLedger/${APP_VERSION}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new Error('无法读取 GitHub 用户信息');
+  }
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    /* handled below */
+  }
+  if (!response.ok || !data || !data.id || !data.login) throw new Error('GitHub 用户信息无效');
+  return { id: String(data.id), login: String(data.login), name: data.name ? String(data.name) : '', avatarUrl: data.avatar_url ? String(data.avatar_url) : '' };
+}
+
 function sanitizeAiMessages(messages) {
   if (!Array.isArray(messages) || messages.length < 1 || messages.length > 24) {
     throw new HttpError(400, 'AI 请求消息格式不正确。', 'BAD_AI_MESSAGES');
@@ -539,6 +661,9 @@ export function createLedgerServer(options = {}) {
   const store = new LedgerStore(dataDir);
   const bindHost = options.host ?? process.env.HOST ?? '127.0.0.1';
   const protocol = options.tls?.key && options.tls?.cert ? 'https' : 'http';
+  const github = githubConfigFrom(options);
+  const oauthStates = new Map();
+  const githubPending = new Map();
   const syncClients = new Map(); // userId -> Set<{ res, token, heartbeat }>
 
   function sendSyncEvent(client, event, payload) {
@@ -599,6 +724,22 @@ export function createLedgerServer(options = {}) {
     return Number.isInteger(user?.revision) ? user.revision : 0;
   }
 
+  function pruneGithubAuth() {
+    const now = Date.now();
+    for (const [key, value] of oauthStates) if (now - value.createdAt > OAUTH_STATE_TTL_MS) oauthStates.delete(key);
+    for (const [key, value] of githubPending) if (now - value.createdAt > GITHUB_TICKET_TTL_MS) githubPending.delete(key);
+  }
+
+  function suggestedGithubUsername(login, githubId) {
+    let base = String(login ?? '').normalize('NFKC').replace(/[^\p{L}\p{N}_.-]/gu, '_').replace(/^[-.]+|[-.]+$/g, '').slice(0, 24);
+    if (base.length < 2) base = `gh_${String(githubId).slice(-6)}`;
+    let candidate = base;
+    if (store.findUserByName(candidate)) candidate = `${base}_${String(githubId).slice(-4)}`;
+    let n = 1;
+    while (store.findUserByName(candidate)) candidate = `${base}_${String(githubId).slice(-4)}_${n++}`;
+    return candidate;
+  }
+
   function sessionFromRequest(req) {
     const cookies = parseCookies(req.headers.cookie);
     const token = cookies[SESSION_COOKIE] ?? null;
@@ -641,6 +782,7 @@ export function createLedgerServer(options = {}) {
         port,
         lan: !loopbackOnly,
         urls,
+        githubOAuth: Boolean(github),
       });
     }
 
@@ -656,6 +798,163 @@ export function createLedgerServer(options = {}) {
       const client = addSyncClient(user.id, token, req, res);
       sendSyncEvent(client, 'sync', { revision: revisionOf(user), updatedAt: user.updatedAt ?? null, clientId: null });
       return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/auth/github/start') {
+      if (!github) throw new HttpError(503, 'GitHub 登录尚未配置。', 'GITHUB_NOT_CONFIGURED');
+      pruneGithubAuth();
+      const state = crypto.randomBytes(24).toString('base64url');
+      const redirectUri = githubCallbackUrl(req, github, protocol);
+      oauthStates.set(state, { mode: 'login', createdAt: Date.now(), redirectUri });
+      const url = new URL(github.authorizeUrl);
+      url.searchParams.set('client_id', github.clientId);
+      url.searchParams.set('redirect_uri', redirectUri);
+      url.searchParams.set('scope', github.scopes);
+      url.searchParams.set('state', state);
+      url.searchParams.set('allow_signup', 'true');
+      return redirect(res, url.toString(), { 'Set-Cookie': shortCookie(OAUTH_STATE_COOKIE, state) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/github/link/start') {
+      const { user } = requireSession(req);
+      if (!github) throw new HttpError(503, 'GitHub 登录尚未配置。', 'GITHUB_NOT_CONFIGURED');
+      if (user.githubId) throw new HttpError(409, '当前账号已经绑定 GitHub。', 'GITHUB_ALREADY_LINKED');
+      pruneGithubAuth();
+      const state = crypto.randomBytes(24).toString('base64url');
+      const redirectUri = githubCallbackUrl(req, github, protocol);
+      oauthStates.set(state, { mode: 'link', userId: user.id, createdAt: Date.now(), redirectUri });
+      const url = new URL(github.authorizeUrl);
+      url.searchParams.set('client_id', github.clientId);
+      url.searchParams.set('redirect_uri', redirectUri);
+      url.searchParams.set('scope', github.scopes);
+      url.searchParams.set('state', state);
+      return sendJson(res, 200, { authorizeUrl: url.toString() }, { 'Set-Cookie': shortCookie(OAUTH_STATE_COOKIE, state) });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/auth/github/callback') {
+      const callbackUrl = new URL(req.url ?? '', 'http://localhost');
+      const clearState = clearShortCookie(OAUTH_STATE_COOKIE);
+      const fail = (message) => redirect(res, `/?github_error=${encodeURIComponent(message)}`, { 'Set-Cookie': clearState });
+      if (!github) return fail('GitHub 登录尚未配置');
+      const state = callbackUrl.searchParams.get('state') ?? '';
+      const cookies = parseCookies(req.headers.cookie);
+      const record = state ? oauthStates.get(state) : null;
+      if (!record || cookies[OAUTH_STATE_COOKIE] !== state || Date.now() - record.createdAt > OAUTH_STATE_TTL_MS) {
+        return fail('GitHub 登录状态无效或已过期，请重试');
+      }
+      oauthStates.delete(state);
+      if (callbackUrl.searchParams.get('error')) return fail('已取消 GitHub 授权');
+      const code = callbackUrl.searchParams.get('code') ?? '';
+      if (!code) return fail('GitHub 未返回授权码');
+      try {
+        const accessToken = await exchangeGithubCode(github, code, record.redirectUri);
+        const ghUser = await fetchGithubUser(github, accessToken);
+        if (record.mode === 'link') {
+          const user = store.findUserById(record.userId);
+          if (!user) throw new Error('要绑定的账号不存在或已删除');
+          const existing = store.findUserByGithubId(ghUser.id);
+          if (existing && existing.id !== user.id) throw new Error('这个 GitHub 账号已绑定其他账号');
+          user.githubId = ghUser.id;
+          user.githubLogin = ghUser.login;
+          user.updatedAt = new Date().toISOString();
+          store.saveUsers();
+          return redirect(res, '/?github_linked=1', { 'Set-Cookie': clearState });
+        }
+        const existing = store.findUserByGithubId(ghUser.id);
+        const ticket = crypto.randomBytes(24).toString('base64url');
+        githubPending.set(ticket, {
+          userId: existing?.id ?? null,
+          githubId: ghUser.id,
+          githubLogin: ghUser.login,
+          suggestedUsername: existing ? null : suggestedGithubUsername(ghUser.login, ghUser.id),
+          createdAt: Date.now(),
+        });
+        return redirect(res, '/?github_auth=1', {
+          'Set-Cookie': [clearState, shortCookie(GITHUB_TICKET_COOKIE, ticket, 600)],
+        });
+      } catch (error) {
+        return fail(error?.message || 'GitHub 登录失败');
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/auth/github/pending') {
+      const cookies = parseCookies(req.headers.cookie);
+      const ticket = cookies[GITHUB_TICKET_COOKIE] ?? '';
+      const record = ticket ? githubPending.get(ticket) : null;
+      if (!record || Date.now() - record.createdAt > GITHUB_TICKET_TTL_MS) {
+        if (ticket) githubPending.delete(ticket);
+        return sendJson(res, 200, { pending: false });
+      }
+      if (record.userId && !store.findUserById(record.userId)) {
+        githubPending.delete(ticket);
+        return sendJson(res, 200, { pending: false });
+      }
+      return sendJson(res, 200, {
+        pending: true,
+        isNew: !record.userId,
+        githubLogin: record.githubLogin,
+        suggestedUsername: record.suggestedUsername ?? null,
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/github/cancel') {
+      const cookies = parseCookies(req.headers.cookie);
+      const ticket = cookies[GITHUB_TICKET_COOKIE];
+      if (ticket) githubPending.delete(ticket);
+      return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearShortCookie(GITHUB_TICKET_COOKIE) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/github/complete') {
+      const body = await readJsonBody(req, 32 * 1024);
+      const cookies = parseCookies(req.headers.cookie);
+      const ticket = cookies[GITHUB_TICKET_COOKIE] ?? '';
+      const record = ticket ? githubPending.get(ticket) : null;
+      if (!record || Date.now() - record.createdAt > GITHUB_TICKET_TTL_MS) {
+        if (ticket) githubPending.delete(ticket);
+        throw new HttpError(401, 'GitHub 登录状态已过期，请重新登录。', 'GITHUB_TICKET_INVALID');
+      }
+      let user;
+      let key;
+      const password = String(body.password ?? '');
+      if (record.userId) {
+        user = store.findUserById(record.userId);
+        if (!user) {
+          githubPending.delete(ticket);
+          throw new HttpError(404, '对应的本机账号不存在。', 'GITHUB_USER_MISSING');
+        }
+        if (!store.verifyPassword(user, password)) {
+          await sleep(120);
+          throw new HttpError(401, '账本密码不正确。', 'BAD_CREDENTIALS');
+        }
+        key = store.keyForUser(user, password);
+        store.readVault(user.id, key);
+      } else {
+        const newPassword = assertPassword(password, '账本密码');
+        const existing = store.findUserByGithubId(record.githubId);
+        if (existing) {
+          if (!store.verifyPassword(existing, newPassword)) {
+            await sleep(120);
+            throw new HttpError(401, '账本密码不正确。', 'BAD_CREDENTIALS');
+          }
+          user = existing;
+          key = store.keyForUser(existing, newPassword);
+          store.readVault(existing.id, key);
+        } else {
+          let username = record.suggestedUsername || suggestedGithubUsername(record.githubLogin, record.githubId);
+          if (store.findUserByName(username)) username = suggestedGithubUsername(record.githubLogin, record.githubId);
+          const created = store.createUser(username, newPassword, { githubId: record.githubId, githubLogin: record.githubLogin });
+          user = created.user;
+          key = created.key;
+        }
+      }
+      const token = store.createSession(user, key);
+      githubPending.delete(ticket);
+      return sendJson(
+        res,
+        200,
+        { ok: true, user: publicUser(user) },
+        { 'Set-Cookie': [sessionCookie(token), clearShortCookie(GITHUB_TICKET_COOKIE)] },
+      );
     }
 
     if (req.method === 'GET' && pathname === '/api/auth/me') {
@@ -859,6 +1158,7 @@ if (isMain) {
     const urls = serverUrls(host, actualPort, protocol);
     console.log(`\n  ${APP_NAME} v${APP_VERSION}`);
     for (const [i, url] of urls.entries()) console.log(`  ${i === 0 ? '打开：' : '同步：'}${url}`);
+    console.log(`  GitHub 登录：${githubConfigFrom({}) ? '已启用' : '未配置（设置 GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET 后启用）'}`);
     console.log(`  本机数据目录：${dataDir}`);
     if (['127.0.0.1', 'localhost', '::1'].includes(host)) {
       console.log('  仅本机可访问；多端同步请加 --lan 或配置 HTTPS 反向代理。');

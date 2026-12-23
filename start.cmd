@@ -8,5 +8,9 @@ if errorlevel 1 (
   exit /b 1
 )
 echo 正在启动本机灵活账本… 启动后请在浏览器打开 http://127.0.0.1:8787
-node server.mjs
+if exist .env (
+  node --env-file=.env server.mjs %*
+) else (
+  node server.mjs %*
+)
 if errorlevel 1 pause
