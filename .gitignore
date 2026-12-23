@@ -1,0 +1,23 @@
+# Local encrypted account vaults and other private runtime data
+data/
+*.vault.json
+*.vault.json.bak
+users.json
+
+# Local secrets / environment
+.env
+.env.*
+*.pem
+*.key
+
+# Logs and OS junk
+*.log
+node_modules/
+__pycache__/
+.DS_Store
+Thumbs.db
+
+# Test / browser artifacts
+.test-data/
+.artifacts/
+screenshots-local/

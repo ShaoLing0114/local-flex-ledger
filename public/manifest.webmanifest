@@ -1,0 +1,16 @@
+{
+  "name": "本机灵活账本 · Local Flex Ledger",
+  "short_name": "本机账本",
+  "description": "本地优先、加密、多账号的个人灵活账本。",
+  "start_url": "/",
+  "display": "browser",
+  "background_color": "#f3efe2",
+  "theme_color": "#0e3d35",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

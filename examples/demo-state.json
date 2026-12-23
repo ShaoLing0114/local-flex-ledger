@@ -1,0 +1,918 @@
+{
+  "version": 1,
+  "preferences": {
+    "savingsGoal": 600000
+  },
+  "attributes": [
+    {
+      "id": "attr_income",
+      "name": "个人收入",
+      "impact": "income",
+      "note": "实际到账的工资、课时费、生活费、其他个人收入",
+      "builtin": true
+    },
+    {
+      "id": "attr_expense",
+      "name": "个人支出",
+      "impact": "expense",
+      "note": "实际支付的日常、医疗、学习等支出",
+      "builtin": true
+    },
+    {
+      "id": "attr_reimb",
+      "name": "报销到账",
+      "impact": "income",
+      "note": "实际到账的报销或退款，单独统计",
+      "builtin": true
+    },
+    {
+      "id": "attr_custody",
+      "name": "代收代付",
+      "impact": "none",
+      "note": "代收朋友款、退朋友款、代付；不是个人收入/支出",
+      "builtin": true
+    },
+    {
+      "id": "attr_transfer",
+      "name": "储蓄划转",
+      "impact": "none",
+      "note": "自己的账户之间移动；转出、转入各记一行",
+      "builtin": true
+    },
+    {
+      "id": "attr_other",
+      "name": "其他往来",
+      "impact": "none",
+      "note": "借款、还款、押金、垫付、收回垫款等",
+      "builtin": true
+    }
+  ],
+  "categories": [
+    {
+      "id": "cat_salary",
+      "name": "工资",
+      "direction": "income",
+      "note": "固定工作收入"
+    },
+    {
+      "id": "cat_side",
+      "name": "副业/课时",
+      "direction": "income",
+      "note": "兼职、课时费、项目收入"
+    },
+    {
+      "id": "cat_family",
+      "name": "家庭/生活费",
+      "direction": "income",
+      "note": "家庭给的生活费或支持"
+    },
+    {
+      "id": "cat_other_income",
+      "name": "其他收入",
+      "direction": "income",
+      "note": ""
+    },
+    {
+      "id": "cat_food",
+      "name": "餐饮",
+      "direction": "expense",
+      "note": "一日三餐、饮品、零食"
+    },
+    {
+      "id": "cat_transport",
+      "name": "交通",
+      "direction": "expense",
+      "note": "公交、地铁、打车、车票"
+    },
+    {
+      "id": "cat_daily",
+      "name": "日用品",
+      "direction": "expense",
+      "note": ""
+    },
+    {
+      "id": "cat_housing",
+      "name": "住房",
+      "direction": "expense",
+      "note": "房租、水电、物业、通讯"
+    },
+    {
+      "id": "cat_medical",
+      "name": "医疗",
+      "direction": "expense",
+      "note": "就诊、药品、医保外支出"
+    },
+    {
+      "id": "cat_study",
+      "name": "学习",
+      "direction": "expense",
+      "note": "书籍、课程、考试"
+    },
+    {
+      "id": "cat_fun",
+      "name": "休闲娱乐",
+      "direction": "expense",
+      "note": ""
+    },
+    {
+      "id": "cat_social",
+      "name": "社交/人情",
+      "direction": "expense",
+      "note": ""
+    },
+    {
+      "id": "cat_other_expense",
+      "name": "其他支出",
+      "direction": "expense",
+      "note": ""
+    },
+    {
+      "id": "cat_internal",
+      "name": "内部划转",
+      "direction": "other",
+      "note": "自己的账户之间转账"
+    },
+    {
+      "id": "cat_custody_in",
+      "name": "代收朋友款",
+      "direction": "other",
+      "note": "收到朋友份额，配“代收代付”"
+    },
+    {
+      "id": "cat_custody_out",
+      "name": "退朋友款",
+      "direction": "other",
+      "note": "退给朋友，配“代收代付”"
+    },
+    {
+      "id": "cat_reimb",
+      "name": "报销",
+      "direction": "other",
+      "note": "报销到账或退回，配“报销到账”"
+    },
+    {
+      "id": "cat_other",
+      "name": "其他往来",
+      "direction": "other",
+      "note": "押金、借款、垫付等"
+    }
+  ],
+  "accounts": [
+    {
+      "id": "acc_wechat",
+      "name": "微信钱包",
+      "type": "电子钱包",
+      "liquidity": "usable",
+      "openingBalance": 120000,
+      "savingsPlan": false,
+      "note": "合成演示账户"
+    },
+    {
+      "id": "acc_alipay",
+      "name": "支付宝",
+      "type": "电子钱包",
+      "liquidity": "usable",
+      "openingBalance": 50000,
+      "savingsPlan": false,
+      "note": "合成演示账户"
+    },
+    {
+      "id": "acc_bank",
+      "name": "银行卡（活期）",
+      "type": "银行账户",
+      "liquidity": "usable",
+      "openingBalance": 420000,
+      "savingsPlan": false,
+      "note": "合成演示账户"
+    },
+    {
+      "id": "acc_cash",
+      "name": "现金",
+      "type": "现金",
+      "liquidity": "usable",
+      "openingBalance": 20000,
+      "savingsPlan": false,
+      "note": "合成演示账户"
+    },
+    {
+      "id": "acc_deposit",
+      "name": "定期存款",
+      "type": "定期存款",
+      "liquidity": "locked",
+      "openingBalance": 200000,
+      "savingsPlan": true,
+      "note": "合成示例：已标记为储蓄计划"
+    }
+  ],
+  "transactions": [
+    {
+      "id": "demo_tx_001",
+      "date": "2026-07-05",
+      "desc": "示例工资（合成）",
+      "attributeId": "attr_income",
+      "flow": "in",
+      "amount": 420000,
+      "categoryId": "cat_salary",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_002",
+      "date": "2026-07-18",
+      "desc": "示例生活支出（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 215000,
+      "categoryId": "cat_food",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_003",
+      "date": "2026-08-05",
+      "desc": "示例工资（合成）",
+      "attributeId": "attr_income",
+      "flow": "in",
+      "amount": 425000,
+      "categoryId": "cat_salary",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_004",
+      "date": "2026-08-18",
+      "desc": "示例生活支出（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 226000,
+      "categoryId": "cat_food",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_005",
+      "date": "2026-09-05",
+      "desc": "示例工资（合成）",
+      "attributeId": "attr_income",
+      "flow": "in",
+      "amount": 430000,
+      "categoryId": "cat_salary",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_006",
+      "date": "2026-09-18",
+      "desc": "示例生活支出（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 219000,
+      "categoryId": "cat_food",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_007",
+      "date": "2026-10-05",
+      "desc": "示例工资（合成）",
+      "attributeId": "attr_income",
+      "flow": "in",
+      "amount": 440000,
+      "categoryId": "cat_salary",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_008",
+      "date": "2026-10-18",
+      "desc": "示例生活支出（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 233000,
+      "categoryId": "cat_food",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_009",
+      "date": "2026-11-05",
+      "desc": "示例工资（合成）",
+      "attributeId": "attr_income",
+      "flow": "in",
+      "amount": 450000,
+      "categoryId": "cat_salary",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_010",
+      "date": "2026-11-18",
+      "desc": "示例生活支出（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 241000,
+      "categoryId": "cat_food",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_011",
+      "date": "2026-12-01",
+      "desc": "示例工资（合成）",
+      "attributeId": "attr_income",
+      "flow": "in",
+      "amount": 480000,
+      "categoryId": "cat_salary",
+      "accountId": "acc_bank",
+      "party": "示例公司",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_012",
+      "date": "2026-12-02",
+      "desc": "示例午餐（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 1250,
+      "categoryId": "cat_food",
+      "accountId": "acc_wechat",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_013",
+      "date": "2026-12-03",
+      "desc": "示例地铁（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 400,
+      "categoryId": "cat_transport",
+      "accountId": "acc_alipay",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_014",
+      "date": "2026-12-05",
+      "desc": "示例聚餐食材（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 6800,
+      "categoryId": "cat_food",
+      "accountId": "acc_wechat",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_015",
+      "date": "2026-12-06",
+      "desc": "示例日用品（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 8600,
+      "categoryId": "cat_daily",
+      "accountId": "acc_wechat",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_016",
+      "date": "2026-12-08",
+      "desc": "示例兼课收入（合成）",
+      "attributeId": "attr_income",
+      "flow": "in",
+      "amount": 120000,
+      "categoryId": "cat_side",
+      "accountId": "acc_wechat",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_017",
+      "date": "2026-12-09",
+      "desc": "示例药品（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 15600,
+      "categoryId": "cat_medical",
+      "accountId": "acc_alipay",
+      "party": "示例药店",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_018",
+      "date": "2026-12-10",
+      "desc": "示例课程报名（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 7900,
+      "categoryId": "cat_study",
+      "accountId": "acc_alipay",
+      "party": "示例机构",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_019",
+      "date": "2026-12-11",
+      "desc": "收到朋友甲活动份额（合成）",
+      "attributeId": "attr_custody",
+      "flow": "in",
+      "amount": 43000,
+      "categoryId": "cat_custody_in",
+      "accountId": "acc_wechat",
+      "party": "朋友甲",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_020",
+      "date": "2026-12-11",
+      "desc": "收到朋友乙活动份额（合成）",
+      "attributeId": "attr_custody",
+      "flow": "in",
+      "amount": 37000,
+      "categoryId": "cat_custody_in",
+      "accountId": "acc_wechat",
+      "party": "朋友乙",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_021",
+      "date": "2026-12-12",
+      "desc": "转入定期示例（合成）",
+      "attributeId": "attr_transfer",
+      "flow": "out",
+      "amount": 100000,
+      "categoryId": "cat_internal",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_022",
+      "date": "2026-12-13",
+      "desc": "定期转入示例（合成）",
+      "attributeId": "attr_transfer",
+      "flow": "in",
+      "amount": 100000,
+      "categoryId": "cat_internal",
+      "accountId": "acc_deposit",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_023",
+      "date": "2026-12-14",
+      "desc": "示例电影票（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 4500,
+      "categoryId": "cat_fun",
+      "accountId": "acc_wechat",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_024",
+      "date": "2026-12-15",
+      "desc": "示例门诊报销到账（合成）",
+      "attributeId": "attr_reimb",
+      "flow": "in",
+      "amount": 5000,
+      "categoryId": "cat_reimb",
+      "accountId": "acc_alipay",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_025",
+      "date": "2026-12-16",
+      "desc": "示例房租（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 150000,
+      "categoryId": "cat_housing",
+      "accountId": "acc_bank",
+      "party": "示例房东",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_026",
+      "date": "2026-12-17",
+      "desc": "示例朋友礼物（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 6000,
+      "categoryId": "cat_social",
+      "accountId": "acc_wechat",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_027",
+      "date": "2026-12-18",
+      "desc": "示例早餐（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 3000,
+      "categoryId": "cat_food",
+      "accountId": "acc_cash",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_028",
+      "date": "2026-12-19",
+      "desc": "示例快递与杂费（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 2500,
+      "categoryId": "cat_other_expense",
+      "accountId": "acc_alipay",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_029",
+      "date": "2026-12-20",
+      "desc": "示例活期利息（合成）",
+      "attributeId": "attr_income",
+      "flow": "in",
+      "amount": 325,
+      "categoryId": "cat_other_income",
+      "accountId": "acc_bank",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_030",
+      "date": "2026-12-21",
+      "desc": "重复录入的示例（已作废）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 99900,
+      "categoryId": "cat_food",
+      "accountId": "acc_wechat",
+      "party": "",
+      "voucher": "",
+      "status": "void",
+      "note": "故意放入的作废示例行，不应计入汇总",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_031",
+      "date": "2026-12-22",
+      "desc": "示例复诊（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 8800,
+      "categoryId": "cat_medical",
+      "accountId": "acc_alipay",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "demo_tx_032",
+      "date": "2026-12-23",
+      "desc": "示例公交卡（合成）",
+      "attributeId": "attr_expense",
+      "flow": "out",
+      "amount": 6000,
+      "categoryId": "cat_transport",
+      "accountId": "acc_wechat",
+      "party": "",
+      "voucher": "",
+      "status": "已确认",
+      "note": "合成示例数据，不代表任何真实个人账本",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    }
+  ],
+  "budgets": [
+    {
+      "id": "demo_budget_1",
+      "month": "2026-12",
+      "categoryId": "cat_food",
+      "amount": 120000,
+      "note": "示例：餐饮预算"
+    },
+    {
+      "id": "demo_budget_2",
+      "month": "2026-12",
+      "categoryId": "cat_transport",
+      "amount": 20000,
+      "note": "示例：交通预算"
+    },
+    {
+      "id": "demo_budget_3",
+      "month": "2026-12",
+      "categoryId": "cat_daily",
+      "amount": 15000,
+      "note": "示例：日用品预算"
+    },
+    {
+      "id": "demo_budget_4",
+      "month": "2026-12",
+      "categoryId": "cat_housing",
+      "amount": 180000,
+      "note": "示例：住房预算"
+    },
+    {
+      "id": "demo_budget_5",
+      "month": "2026-12",
+      "categoryId": "cat_medical",
+      "amount": 50000,
+      "note": "示例：医疗预算"
+    },
+    {
+      "id": "demo_budget_6",
+      "month": "2026-12",
+      "categoryId": "cat_study",
+      "amount": 5000,
+      "note": "示例：学习预算（故意设低以展示超支提醒）"
+    },
+    {
+      "id": "demo_budget_7",
+      "month": "2026-12",
+      "categoryId": "cat_fun",
+      "amount": 20000,
+      "note": "示例：娱乐预算"
+    },
+    {
+      "id": "demo_budget_8",
+      "month": "2026-12",
+      "categoryId": "cat_social",
+      "amount": 20000,
+      "note": "示例：社交预算"
+    },
+    {
+      "id": "demo_budget_9",
+      "month": "2026-12",
+      "categoryId": "cat_other_expense",
+      "amount": 10000,
+      "note": "示例：其他支出预算"
+    }
+  ],
+  "lessons": [
+    {
+      "id": "demo_lesson_1",
+      "month": "2026-11",
+      "source": "示例机构 A",
+      "basis": "合成示例：已完成 6 小时 × 100 元",
+      "accrued": 60000,
+      "expected": null,
+      "received": 60000,
+      "status": "已核对",
+      "note": "合成示例，不代表任何真实机构或个人。"
+    },
+    {
+      "id": "demo_lesson_2",
+      "month": "2026-12",
+      "source": "示例机构 A",
+      "basis": "合成示例：8 小时 × 120 元",
+      "accrued": 96000,
+      "expected": 24000,
+      "received": 72000,
+      "status": "已确认",
+      "note": "合成示例：预计 2 小时尚未上课。"
+    },
+    {
+      "id": "demo_lesson_3",
+      "month": "2026-12",
+      "source": "示例家教 B",
+      "basis": "合成示例：10 小时 × 80 元",
+      "accrued": 80000,
+      "expected": null,
+      "received": 80000,
+      "status": "已确认",
+      "note": "合成示例：已到账。"
+    }
+  ],
+  "competitions": [
+    {
+      "id": "demo_comp_1",
+      "title": "示例三人活动报名（合成）",
+      "totalFee": 125000,
+      "actualPaid": 125000,
+      "refundReceived": 0,
+      "paidForFriends": 0,
+      "occupied": 15000,
+      "replenished": 5000,
+      "actualCustody": 70000,
+      "note": "合成示例：用于演示分摊与代管缺口，不对应任何真实活动或真实朋友。",
+      "participants": [
+        {
+          "id": "demo_part_1",
+          "name": "本人（示例）",
+          "isSelf": true,
+          "finalShare": 45000,
+          "received": null,
+          "refunded": 0,
+          "note": "合成示例"
+        },
+        {
+          "id": "demo_part_2",
+          "name": "朋友甲（示例）",
+          "isSelf": false,
+          "finalShare": 43000,
+          "received": 43000,
+          "refunded": 0,
+          "note": "合成示例：已收 430"
+        },
+        {
+          "id": "demo_part_3",
+          "name": "朋友乙（示例）",
+          "isSelf": false,
+          "finalShare": 37000,
+          "received": 37000,
+          "refunded": 0,
+          "note": "合成示例：已收 370"
+        }
+      ]
+    }
+  ],
+  "memos": [
+    {
+      "id": "demo_memo_1",
+      "item": "示例门诊报销申请（合成）",
+      "type": "待批报销",
+      "source": "示例单位",
+      "estimated": 20000,
+      "approved": null,
+      "paid": null,
+      "status": "待批",
+      "note": "合成示例：尚未批准，不是现金。"
+    },
+    {
+      "id": "demo_memo_2",
+      "item": "示例下月生活费（合成）",
+      "type": "预计收入",
+      "source": "家庭示例",
+      "estimated": 150000,
+      "approved": null,
+      "paid": null,
+      "status": "待确认",
+      "note": "合成示例：预计收入不计可用资金。"
+    },
+    {
+      "id": "demo_memo_3",
+      "item": "示例考试报名费（合成）",
+      "type": "待付款义务",
+      "source": "示例机构",
+      "estimated": 12000,
+      "approved": 12000,
+      "paid": 0,
+      "status": "已批准待付",
+      "note": "合成示例：已批准但未支付。"
+    }
+  ],
+  "reconciliations": {
+    "2026-12": {
+      "openingFunds": 1841000,
+      "obligations": 12000,
+      "checklist": {
+        "c1": "已做",
+        "c2": "已做",
+        "c3": "已做",
+        "c4": "已做",
+        "c5": "已做",
+        "c6": "已做",
+        "c7": "已做",
+        "c8": "已做",
+        "c9": "已做",
+        "c10": "未做"
+      },
+      "note": "这是合成演示备注：请按自己的真实数据重新对账。"
+    }
+  }
+}
